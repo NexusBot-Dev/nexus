@@ -2,7 +2,7 @@ import asyncio
 import logging
 import discord
 from zoneinfo import ZoneInfo
-from datetime import datetime, timezone as tz
+from datetime import datetime, UTC
 from .registry import register_action, get_bot, parse_id, DashCtx, DashboardError
 from database import db_embeds, db_settings, db_limits
 from systems.premium import is_premium
@@ -175,7 +175,7 @@ async def schedule_embed(ctx: DashCtx) -> dict:
     if scheduled_local < datetime.now(local_tz):
         raise DashboardError("dash_err_embed_time_in_past")
 
-    scheduled_utc = scheduled_local.astimezone(tz.utc).replace(tzinfo=None)
+    scheduled_utc = scheduled_local.astimezone(UTC).replace(tzinfo=None)
     updated = await db_embeds.set_schedule(embed_id, guild_id, scheduled_utc)
     if not updated:
         raise DashboardError("dash_err_embed_not_found")

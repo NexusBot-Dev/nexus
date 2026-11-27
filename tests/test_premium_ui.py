@@ -178,16 +178,17 @@ async def test_boost_nachrichten_limit(guild):
     assert upsell_of(interaction).title == f"{NexusEmojis.PREMIUM} " + t("premium_upsell_boost_limit_title")
 
 
-async def test_stream_alert_limit(guild, platforms):
-    from cogs.stream_alerts import AddChannelModal
-    from systems.platform_registry import PLATFORM_HANDLERS
+async def test_stream_alert_limit(bot, guild, platforms):
+    from cogs.stream_alerts import AddAlertModal, alerts_panel
     live = guild.add_text_channel("live")
     platforms.add("twitch", "shroud", "tw-1")
     platforms.add("twitch", "pokimane", "tw-2")
+    _, panel = await alerts_panel(bot, guild, LANG)   # Formular noch vor dem ersten Streamer geöffnet
 
     async def submit(login):
-        modal = AddChannelModal(LANG, "twitch", "Twitch", PLATFORM_HANDLERS["twitch"], live)
+        modal = AddAlertModal(panel, "twitch")
         modal.streamer_input._value, modal.message_input._value = login, ""
+        modal.channel_select._values = [live]
         interaction = FakeInteraction(guild)
         await modal.on_submit(interaction)
         return interaction

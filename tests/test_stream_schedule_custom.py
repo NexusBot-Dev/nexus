@@ -1,7 +1,7 @@
 """Eigener Text und eigenes Bild für Streamplan-Events (Premium): systems/schedule_images.py und
 set_custom_text / set_custom_image in systems/stream_schedule.py."""
 import io
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import pytest
 from PIL import Image, JpegImagePlugin
@@ -14,7 +14,7 @@ from tests.stream_schedule_fakes import IMAGE, cover, follow, segment
 
 TEMPLATE = "Heute {category}! 🎮\n{title}\nSchaut vorbei: {link}"
 # Speichern gleicht sofort ab — mit der echten Uhrzeit, also Termine relativ zu jetzt
-SOON = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
+SOON = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1)
 
 
 @pytest.fixture(autouse=True)

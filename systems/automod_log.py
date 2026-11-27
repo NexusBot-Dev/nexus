@@ -48,7 +48,8 @@ class _Pending:
     actions: dict[discord.AutoModRuleActionType, discord.AutoModRuleAction] = field(default_factory=dict)
 
 
-_pending: dict[tuple, _Pending] = {}
+# Pro Schlüssel eine Liste: dieselbe Nachricht kurz hintereinander sind mehrere Verstöße (siehe handle_action)
+_pending: dict[tuple, list[_Pending]] = {}
 
 
 def _key(execution: discord.AutoModAction) -> tuple:
@@ -61,15 +62,22 @@ async def handle_action(execution: discord.AutoModAction) -> None:
     if execution.action.type == discord.AutoModRuleActionType.send_alert_message:
         return
     key = _key(execution)
-    pending = _pending.get(key)
-    if pending is not None:
-        pending.actions[execution.action.type] = execution.action
-        return
-    _pending[key] = _Pending(execution, {execution.action.type: execution.action})
+    # Discord meldet jede Maßnahme eines Verstoßes einzeln und ohne gemeinsame ID. Kommt eine Maßnahme, die
+    # schon gesammelt ist (zweites „Blockiert“), war es eine zweite gleiche Nachricht: eigener Verstoß,
+    # eigener Strike und eigener Log-Eintrag. Sonst gehört sie zum ältesten Verstoß, dem sie noch fehlt.
+    for waiting in _pending.get(key, []):
+        if execution.action.type not in waiting.actions:
+            waiting.actions[execution.action.type] = execution.action
+            return
+    pending = _Pending(execution, {execution.action.type: execution.action})
+    _pending.setdefault(key, []).append(pending)
     try:
         await asyncio.sleep(COLLECT_SECONDS)
     finally:
-        pending = _pending.pop(key)
+        group = _pending[key]
+        group.remove(pending)
+        if not group:
+            del _pending[key]
     try:
         await _process(pending)
     except Exception:

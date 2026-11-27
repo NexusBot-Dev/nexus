@@ -1,4 +1,4 @@
-"""Testphase AutoMod 2.0: Mit RELEASED = False gibt es neue Regeln, Einstellungen je Regel und das
+"""Notbremse AutoMod 2.0: Mit RELEASED = False gibt es neue Regeln, Einstellungen je Regel und das
 Übernehmen fremder Regeln nur auf dem Dev-Server (systems/automod_rules.v2_available). Die Sperre sitzt im Bot."""
 import discord
 import pytest

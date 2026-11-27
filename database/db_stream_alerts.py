@@ -63,6 +63,18 @@ async def is_channel_still_referenced(monitored_channel_id: int) -> bool:
             row = await cur.fetchone()
             return row[0] > 0
 
+async def get_unreferenced_channels() -> list[dict]:
+    """Streamer, die kein Server mehr abonniert hat (siehe stream_alert_service.prune_orphaned_channels)."""
+    async with db.pool.acquire() as conn:
+        async with conn.cursor(aiomysql.DictCursor) as cur:
+            await cur.execute(
+                """SELECT mc.id, mc.platform, mc.platform_channel_id, mc.streamer_name
+                   FROM monitored_channels mc
+                   WHERE NOT EXISTS (SELECT 1 FROM guild_subscriptions gs WHERE gs.monitored_channel_id = mc.id)
+                   ORDER BY mc.id""",
+            )
+            return list(await cur.fetchall())
+
 async def delete_monitored_channel(monitored_channel_id: int):
     """Löscht einen überwachten Kanal komplett — nur aufrufen, wenn keine Guild
     mehr referenziert (siehe is_channel_still_referenced)."""

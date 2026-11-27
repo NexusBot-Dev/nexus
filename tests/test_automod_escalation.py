@@ -86,6 +86,17 @@ async def test_blockieren_und_timeout_ein_strike(guild, rule):
     assert await strikes(guild) == [{"rule_kind": "keywords"}]
 
 
+async def test_gleiche_nachricht_zweimal_zwei_strikes(guild, rule):
+    await configure(guild, WARN_3_IN_1H)
+    await asyncio.gather(
+        automod_log.handle_action(execution(guild, rule)),
+        automod_log.handle_action(execution(guild, rule)),
+        automod_log.handle_action(execution(guild, rule, TIMEOUT_ACTION)),
+        automod_log.handle_action(execution(guild, rule, TIMEOUT_ACTION)),
+    )
+    assert await strikes(guild) == [{"rule_kind": "keywords"}] * 2
+
+
 async def test_namensfilter_und_fremde_regeln_zaehlen_nicht(guild, rule):
     await configure(guild, WARN_3_IN_1H)
     names = guild.add_automod_rule("Namen", PROFILE, keyword_filter=["admin"])

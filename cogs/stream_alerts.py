@@ -1,4 +1,6 @@
 import logging
+from dataclasses import dataclass
+
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -7,8 +9,8 @@ from systems.premium import is_premium
 from cogs.utils import get_lang, module_required
 from emojis import NexusEmojis
 from systems.platform_registry import PLATFORM_HANDLERS
-from config import NEXUS_FOOTER
-from systems.ui import NexusView, NexusModal, error_msg, with_emoji
+from config import DASHBOARD_URL, NEXUS_FOOTER
+from systems.ui import NexusView, NexusModal, error_msg, send_ephemeral, with_emoji
 from systems.alert_dispatch import ALERT_CHANNEL_PERMS, finish_ended_streams
 from systems.hierarchy import missing_perms, perm_label
 from systems import stream_alert_service as alert_service
@@ -100,8 +102,11 @@ def _schedule_status(entry: stream_schedule.ScheduleEntry, lang: dict, premium: 
     return text
 
 
-async def schedule_panel(bot, guild: discord.Guild, lang: dict) -> tuple[discord.Embed, "StreamScheduleView | None"]:
-    """Übersicht von /stream_schedule — ohne Twitch-Alert nur ein Hinweis, ohne Auswahl."""
+async def schedule_panel(
+    bot, guild: discord.Guild, lang: dict, *, back: bool = False,
+) -> tuple[discord.Embed, "NexusView | None"]:
+    """Übersicht von /stream schedule — ohne Twitch-Alert nur ein Hinweis, ohne Auswahl.
+    back: aus /stream alerts geöffnet — dann gibt es immer eine View mit „Zurück“ zur Übersicht."""
     overview = await stream_schedule.get_overview(guild)
     description = lang.get(
         "sched_desc",
@@ -125,8 +130,12 @@ async def schedule_panel(bot, guild: discord.Guild, lang: dict) -> tuple[discord
     embed.set_footer(text=NEXUS_FOOTER)
     if not overview.entries:
         embed.add_field(name="\u200b", value=lang.get(
-            "sched_no_twitch", "No Twitch channel is being monitored yet. Add one first with `/alert_add`.",
+            "sched_no_twitch", "No Twitch channel is being monitored yet. Add one first with `/stream alerts`.",
         ), inline=False)
+        if back:
+            view = NexusView(lang)
+            view.add_item(BackToAlertsButton(bot, lang, row=0))
+            return embed, view
         return embed, None
 
     used = sum(e.enabled for e in overview.entries)
@@ -136,17 +145,20 @@ async def schedule_panel(bot, guild: discord.Guild, lang: dict) -> tuple[discord
         value="\n".join(f"> **{e.streamer_name}** — {_schedule_status(e, lang, overview.premium)}" for e in overview.entries),
         inline=False,
     )
-    return embed, StreamScheduleView(bot, lang, overview.entries, premium=overview.premium)
+    return embed, StreamScheduleView(bot, lang, overview.entries, premium=overview.premium, back=back)
 
 
 class StreamScheduleView(NexusView):
     """Auswahl 1: einen Twitch-Kanal ein- oder ausschalten. Auswahl 2: Bildquelle eines eingeschalteten Kanals.
     Button „Text & Bild“: eigene Beschreibung und eigenes Bild (Premium). Danach zeigt sich die Übersicht neu."""
 
-    def __init__(self, bot, lang: dict, entries: list[stream_schedule.ScheduleEntry], *, premium: bool):
+    def __init__(self, bot, lang: dict, entries: list[stream_schedule.ScheduleEntry], *, premium: bool, back: bool = False):
         super().__init__(lang, timeout=300)
         self.bot = bot
         self.premium = premium
+        self.with_back = back
+        if back:
+            self.add_item(BackToAlertsButton(bot, lang, row=3))
         self.entries = {e.monitored_channel_id: e for e in entries}
         self.select_streamer.placeholder = lang.get("sched_select_placeholder", "Turn a streamer on or off…")
         self.select_streamer.options = [
@@ -188,7 +200,7 @@ class StreamScheduleView(NexusView):
                     "sched_limit_reached", "Limit of {limit} streamers reached. Turn another one off first.",
                 ).format(limit=e.params["limit"])), ephemeral=True)
             # not_monitored: Alert inzwischen entfernt — die neue Übersicht zeigt es
-        embed, view = await schedule_panel(self.bot, interaction.guild, self.lang)
+        embed, view = await schedule_panel(self.bot, interaction.guild, self.lang, back=self.with_back)
         await self.show(interaction, view or NexusView(self.lang), embed=embed)
 
     @discord.ui.select(row=1)
@@ -199,7 +211,7 @@ class StreamScheduleView(NexusView):
             await stream_schedule.set_image_source(self.bot, interaction.guild_id, int(monitored_channel_id), source)
         except stream_schedule.ScheduleError:
             pass   # inzwischen ausgeschaltet — die neue Übersicht zeigt es
-        embed, view = await schedule_panel(self.bot, interaction.guild, self.lang)
+        embed, view = await schedule_panel(self.bot, interaction.guild, self.lang, back=self.with_back)
         await self.show(interaction, view or NexusView(self.lang), embed=embed)
 
     @discord.ui.button(row=2, style=discord.ButtonStyle.secondary, emoji="✏️")
@@ -214,7 +226,7 @@ class StreamScheduleView(NexusView):
 
     async def refresh(self, interaction: discord.Interaction) -> None:
         """Übersicht in derselben Nachricht neu aufbauen (nach Formular oder Auswahl)."""
-        embed, view = await schedule_panel(self.bot, interaction.guild, self.lang)
+        embed, view = await schedule_panel(self.bot, interaction.guild, self.lang, back=self.with_back)
         await self.show(interaction, view or NexusView(self.lang), embed=embed)
 
 
@@ -225,6 +237,7 @@ class ScheduleCustomPickView(NexusView):
         super().__init__(panel.lang, timeout=300)
         self.bot = panel.bot
         self.panel = panel
+        self.with_back = panel.with_back
         self.select_entry.placeholder = panel.lang.get("sched_custom_pick", "Text & image for which streamer?")
         self.select_entry.options = [
             discord.SelectOption(label=e.streamer_name[:100], value=str(e.monitored_channel_id))
@@ -243,7 +256,7 @@ class ScheduleCustomPickView(NexusView):
         await self.refresh(interaction)
 
     async def refresh(self, interaction: discord.Interaction) -> None:
-        embed, view = await schedule_panel(self.bot, interaction.guild, self.lang)
+        embed, view = await schedule_panel(self.bot, interaction.guild, self.lang, back=self.with_back)
         await self.show(interaction, view or NexusView(self.lang), embed=embed)
 
 
@@ -351,17 +364,373 @@ class ScheduleCustomModal(NexusModal):
         return None
 
 
-class AlertMessageModal(NexusModal):
-    def __init__(self, sub: dict, lang: dict, cog):
-        super().__init__(lang, title=lang.get("alert_message_modal_title", "Edit Custom Message"))
-        self.sub = sub
-        self.cog = cog
+# ─── /stream alerts ──────────────────────────────────────────────────────────
+# Eine Übersicht statt einzelner Befehle: Streamer bearbeiten (Kanal, Nachricht, entfernen), hinzufügen,
+# Ping-Rolle festlegen und zum Stream-Plan wechseln — alles in derselben, nur für dich sichtbaren Nachricht.
 
+PLATFORMS = tuple(PLATFORM_DISPLAY)   # Reihenfolge in Übersicht und Buttons
+ALERT_CHANNEL_TYPES = [discord.ChannelType.text, discord.ChannelType.news]
+PING_SCOPES = ("all", *PLATFORMS)
+
+
+@dataclass
+class AlertsState:
+    subs: dict[str, list[dict]]   # Plattform → Abos, älteste zuerst; "active": im Limit (wie beim Versand)
+    limits: dict[str, int]
+    premium_limits: dict[str, int]
+    ping_roles: dict[str, int]    # "all" oder Plattform → Rollen-ID (nur gesetzte)
+
+
+async def load_alerts_state(guild_id: int) -> AlertsState:
+    premium = await is_premium(guild_id)
+    subs: dict[str, list[dict]] = {p: [] for p in PLATFORMS}
+    for s in await db_stream_alerts.get_subscriptions_for_guild(guild_id):
+        if s["platform"] in subs:
+            subs[s["platform"]].append(s)
+    limits, premium_limits = {}, {}
+    for platform, entries in subs.items():
+        limits[platform] = await db_limits.get_limit(guild_id, f"stream_alerts_{platform}", premium)
+        premium_limits[platform] = await db_limits.get_limit(guild_id, f"stream_alerts_{platform}", True)
+        entries.sort(key=lambda s: (s["created_at"], s["id"]))
+        for i, s in enumerate(entries):
+            s["active"] = i < limits[platform]
+    return AlertsState(subs, limits, premium_limits, await db_stream_alerts.get_ping_roles(guild_id))
+
+
+def _scope_label(scope: str, lang: dict) -> str:
+    if scope == "all":
+        return lang.get("alert_role_all_platforms", "all platforms")
+    return PLATFORM_DISPLAY[scope]["label"]
+
+
+def _upper_first(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _ping_roles_text(ping_roles: dict[str, int], lang: dict) -> str:
+    lines = [f"<@&{ping_roles[scope]}> — {_scope_label(scope, lang)}" for scope in PING_SCOPES if ping_roles.get(scope)]
+    return "\n".join(lines) or lang.get("alerts_ping_none", "No role — alerts are posted without a ping.")
+
+
+def _status_text(sub: dict, lang: dict) -> str:
+    if not sub["active"]:
+        return lang.get("alert_inactive_premium", "⏸️ Inactive (Premium limit)")
+    return lang.get("alert_live", "🔴 Live") if sub["live"] else lang.get("alert_offline", "⚫ Offline")
+
+
+def alerts_embed(state: AlertsState, lang: dict, color: int) -> discord.Embed:
+    description = lang.get(
+        "alerts_desc",
+        "Add streamers, edit them or set the ping role. Links between channels and everything else are in the dashboard.",
+    )
+    if any(state.premium_limits[p] > state.limits[p] for p in PLATFORMS):   # ohne Premium: was mehr ginge
+        description += "\n" + lang.get(
+            "alerts_premium_hint",
+            "With Premium: up to {twitch} Twitch, {youtube} YouTube and {kick} Kick channels, plus a ping role per platform.",
+        ).format(**state.premium_limits)
+    embed = discord.Embed(
+        title=lang.get("alerts_title", "{broadcast} Stream Alerts").format(broadcast=NexusEmojis.Modules.BROADCAST),
+        description=description,
+        color=color,
+    )
+    for platform in PLATFORMS:
+        entries = state.subs[platform]
+        display = PLATFORM_DISPLAY[platform]
+        value = "\n".join(
+            f"> **{discord.utils.escape_markdown(s['streamer_name'])}** — {_status_text(s, lang)} — <#{s['channel_id']}>"
+            for s in entries
+        ) or lang.get("alerts_platform_empty", "*No one yet*")
+        embed.add_field(
+            name=f"{display['emoji']} {display['label']} · {len(entries)}/{state.limits[platform]}",
+            value=value[:1024],
+            inline=False,
+        )
+    embed.add_field(name=f"🔔 {lang.get('alerts_ping_field', 'Ping role')}",
+                    value=_ping_roles_text(state.ping_roles, lang), inline=False)
+    embed.set_footer(text=NEXUS_FOOTER)
+    return embed
+
+
+async def alerts_panel(bot, guild: discord.Guild, lang: dict) -> tuple[discord.Embed, "StreamAlertsView"]:
+    state = await load_alerts_state(guild.id)
+    return alerts_embed(state, lang, await db_settings.get_color(guild.id)), StreamAlertsView(bot, guild, lang, state)
+
+
+async def back_to_alerts(origin: NexusView, interaction: discord.Interaction, bot, *, content: str | None = None):
+    """Übersicht in derselben Nachricht zeigen (nach Bearbeiten, Entfernen, Zurück). Gibt die neue View zurück."""
+    embed, view = await alerts_panel(bot, interaction.guild, origin.lang)
+    await origin.show(interaction, view, embed=embed, content=content)
+    return view
+
+
+async def _current_sub(guild_id: int, monitored_channel_id: int) -> dict | None:
+    """Abo frisch aus der DB — es kann inzwischen im Dashboard geändert oder entfernt worden sein."""
+    return next((s for s in await db_stream_alerts.get_subscriptions_for_guild(guild_id)
+                 if s["monitored_channel_id"] == monitored_channel_id), None)
+
+
+async def _gone(origin: NexusView, interaction: discord.Interaction, bot) -> None:
+    """Streamer wurde inzwischen entfernt: zurück zur Übersicht, mit Hinweis."""
+    await back_to_alerts(origin, interaction, bot)
+    await interaction.followup.send(error_msg(origin.lang.get(
+        "alerts_gone", "This streamer is no longer being monitored.")), ephemeral=True)
+
+
+class BackToAlertsButton(discord.ui.Button):
+    """„Zurück“ zur Übersicht von /stream alerts — auch aus dem Stream-Plan."""
+
+    def __init__(self, bot, lang: dict, *, row: int):
+        super().__init__(style=discord.ButtonStyle.secondary, row=row, label=lang.get("alerts_back", "Back"))
+        self.bot = bot
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+        await back_to_alerts(self.view, interaction, self.bot)
+
+
+class StreamAlertsView(NexusView):
+    """Übersicht: Auswahl „Streamer bearbeiten“, je Plattform ein „Hinzufügen“-Button, Ping-Rolle, Stream-Plan, Dashboard."""
+
+    def __init__(self, bot, guild: discord.Guild, lang: dict, state: AlertsState):
+        super().__init__(lang, timeout=300)
+        self.bot, self.guild, self.state = bot, guild, state
+        self._build()
+
+    def _build(self) -> None:
+        lang, state = self.lang, self.state
+        options = []
+        for platform in PLATFORMS:
+            for s in state.subs[platform]:
+                channel = self.guild.get_channel(s["channel_id"])
+                where = f"#{channel.name}" if channel else lang.get("alerts_channel_deleted", "channel deleted")
+                options.append(discord.SelectOption(
+                    label=s["streamer_name"][:100], value=str(s["monitored_channel_id"]),
+                    description=f"{PLATFORM_DISPLAY[platform]['label']} · {where}"[:100],
+                    emoji=PLATFORM_DISPLAY[platform]["emoji"],
+                ))
+        if options:
+            select = discord.ui.Select(row=0, options=options[:25],
+                                       placeholder=lang.get("alerts_edit_placeholder", "Edit a streamer…"))
+            select.callback = self._streamer_chosen
+            self.add_item(select)
+
+        for platform in PLATFORMS:
+            if platform not in PLATFORM_HANDLERS:
+                continue
+            button = discord.ui.Button(
+                row=1, style=discord.ButtonStyle.secondary, emoji=PLATFORM_DISPLAY[platform]["emoji"],
+                label=lang.get("alerts_add_button", "Add {platform}").format(platform=PLATFORM_DISPLAY[platform]["label"]),
+            )
+            button.callback = self._add_callback(platform)
+            self.add_item(button)
+
+        ping = discord.ui.Button(row=2, style=discord.ButtonStyle.secondary, emoji="🔔",
+                                 label=lang.get("alerts_ping_button", "Ping role"))
+        ping.callback = self._open_ping
+        self.add_item(ping)
+        schedule = discord.ui.Button(row=2, style=discord.ButtonStyle.secondary, emoji="📅",
+                                     label=lang.get("alerts_schedule_button", "Stream schedule"))
+        schedule.callback = self._open_schedule
+        self.add_item(schedule)
+        self.add_item(discord.ui.Button(
+            row=2, style=discord.ButtonStyle.link, url=f"{DASHBOARD_URL}/server/{self.guild.id}/stream-alerts/",
+            label=lang.get("alerts_open_dashboard", "Open dashboard"),
+        ))
+
+    async def _streamer_chosen(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        sub = await _current_sub(self.guild.id, int(interaction.data["values"][0]))
+        if sub is None:
+            await _gone(self, interaction, self.bot)
+            return
+        await show_detail(self, interaction, sub)
+
+    def _add_callback(self, platform: str):
+        async def callback(interaction: discord.Interaction) -> None:
+            await self._add(interaction, platform)
+        return callback
+
+    async def _add(self, interaction: discord.Interaction, platform: str) -> None:
+        # Limit schon vor dem Formular prüfen — sonst tippt man den Namen umsonst (add_alert prüft trotzdem noch einmal)
+        limit = await db_limits.get_limit(self.guild.id, f"stream_alerts_{platform}", await is_premium(self.guild.id))
+        if await db_stream_alerts.count_subscriptions_for_guild(self.guild.id, platform) >= limit:
+            await send_limit_error(interaction, self.lang, platform, limit)
+            return
+        await interaction.response.send_modal(AddAlertModal(self, platform))
+
+    async def _open_ping(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        await show_ping_roles(self, interaction, "all")
+
+    async def _open_schedule(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        embed, view = await schedule_panel(self.bot, interaction.guild, self.lang, back=True)
+        await self.show(interaction, view, embed=embed, content=None)
+
+
+async def send_limit_error(interaction: discord.Interaction, lang: dict, platform: str, limit: int) -> None:
+    """Limit erreicht: mit Premium mehr möglich → Premium-Hinweis, sonst Fehlermeldung."""
+    if not await is_premium(interaction.guild_id):
+        premium_max = await db_limits.get_limit(interaction.guild_id, f"stream_alerts_{platform}", True)
+        if premium_max > limit:
+            await send_upsell(interaction, lang, "alert_limit", limit=limit, max=premium_max,
+                              platform=PLATFORM_DISPLAY[platform]["label"])
+            return
+    await send_ephemeral(interaction, error_msg(lang.get(
+        "alert_limit_reached", "Limit of {limit} monitored channels reached.").format(limit=limit)))
+
+
+class AddAlertModal(NexusModal):
+    """Streamer hinzufügen: Name oder Link, Alert-Kanal, eigene Nachricht. Danach zeigt sich die Übersicht neu."""
+
+    def __init__(self, panel: StreamAlertsView, platform: str):
+        lang = panel.lang
+        label = PLATFORM_DISPLAY[platform]["label"]
+        super().__init__(lang, title=lang.get("alert_add_modal_title", "Add {platform} Channel").format(platform=label))
+        self.panel, self.platform = panel, platform
+
+        self.streamer_input = discord.ui.TextInput(
+            required=True, max_length=200,
+            placeholder=lang.get(f"alert_add_modal_streamer_{platform}_placeholder",
+                                 PLATFORM_PLACEHOLDER_FALLBACKS.get(platform, "Username"))[:100],
+        )
+        self.add_item(discord.ui.Label(text=lang.get("alert_add_modal_streamer_label", "Username or Link"),
+                                       component=self.streamer_input))
+
+        # Vorschlag: der Kanal, in den auf diesem Server zuletzt ein Alert eingerichtet wurde
+        recent = max((s for entries in panel.state.subs.values() for s in entries),
+                     key=lambda s: (s["created_at"], s["id"]), default=None)
+        defaults = []
+        if recent and panel.guild.get_channel(recent["channel_id"]):
+            defaults = [discord.SelectDefaultValue(id=recent["channel_id"], type=discord.SelectDefaultValueType.channel)]
+        self.channel_select = discord.ui.ChannelSelect(
+            channel_types=ALERT_CHANNEL_TYPES, required=True, min_values=1, max_values=1, default_values=defaults,
+            placeholder=lang.get("alerts_add_channel_placeholder", "Select a channel…"),
+        )
+        self.add_item(discord.ui.Label(text=lang.get("alerts_add_channel_label", "Post alerts in"),
+                                       component=self.channel_select))
+
+        self.message_input = discord.ui.TextInput(
+            style=discord.TextStyle.paragraph, required=False, max_length=200,
+            placeholder=lang.get("alert_add_modal_message_placeholder", "e.g., Let's go, team! 🎉")[:100],
+        )
+        self.add_item(discord.ui.Label(text=lang.get("alert_add_modal_message_label", "Custom Message (optional)"),
+                                       component=self.message_input))
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+        lang, handler = self.lang, PLATFORM_HANDLERS[self.platform]
+
+        login = handler.normalize_input(self.streamer_input.value)
+        if login is None:
+            await interaction.followup.send(error_msg(lang.get(
+                "alert_invalid_username", "That doesn't look like a valid Username or Link.")), ephemeral=True)
+            return
+        channel = interaction.guild.get_channel(self.channel_select.values[0].id)
+        if channel is None:
+            await interaction.followup.send(error_msg(lang.get(
+                "alerts_channel_unknown", "I can't see that channel.")), ephemeral=True)
+            return
+
+        try:
+            await alert_service.add_alert(interaction.guild_id, self.platform, login, channel.id,
+                                          self.message_input.value.strip() or None)
+        except alert_service.AlertError as e:
+            if e.reason == "limit":
+                await send_limit_error(interaction, lang, self.platform, e.params["limit"])
+            else:
+                await interaction.followup.send(alert_error_text(lang, e, login), ephemeral=True)
+            return
+
+        content = lang.get(
+            "alert_add_success", "{nexus_checkmark} `{login}` is now being monitored — alerts will be posted in {channel}.",
+        ).format(nexus_checkmark=NexusEmojis.CHECKMARK, login=login, channel=channel.mention)
+        content += channel_warning(lang, channel)
+        if await db_stream_alerts.get_ping_role(interaction.guild_id, self.platform) is None:
+            content += "\n" + lang.get("alerts_ping_tip", "Tip: Use “Ping role” to choose who gets pinged when someone goes live.")
+        await back_to_alerts(self.panel, interaction, self.panel.bot, content=content)
+
+
+# ─── Einzelner Streamer ──────────────────────────────────────────────────────
+
+def detail_embed(sub: dict, lang: dict, color: int) -> discord.Embed:
+    display = PLATFORM_DISPLAY[sub["platform"]]
+    embed = discord.Embed(
+        title=f"{display['emoji']} {sub['streamer_name']} ({display['label']})",
+        color=color,
+    )
+    embed.add_field(name=lang.get("alert_edit_channel_field", "📺 Channel"), value=f"<#{sub['channel_id']}>", inline=True)
+    embed.add_field(
+        name=lang.get("alert_edit_message_field", "💬 Message"),
+        value=sub.get("message") or lang.get("alert_edit_no_message", "*None set*"),
+        inline=False,
+    )
+    embed.set_footer(text=NEXUS_FOOTER)
+    return embed
+
+
+async def show_detail(origin: NexusView, interaction: discord.Interaction, sub: dict, *, content: str | None = None):
+    view = AlertDetailView(origin.bot, interaction.guild, origin.lang, sub)
+    embed = detail_embed(sub, origin.lang, await db_settings.get_color(interaction.guild_id))
+    await origin.show(interaction, view, embed=embed, content=content)
+
+
+class AlertDetailView(NexusView):
+    """Ein Streamer: Kanal direkt in der Auswahl ändern, Nachricht ändern, entfernen, zurück zur Übersicht."""
+
+    def __init__(self, bot, guild: discord.Guild, lang: dict, sub: dict):
+        super().__init__(lang, timeout=300)
+        self.bot, self.guild, self.sub = bot, guild, sub
+        self.select_channel.placeholder = lang.get("alert_edit_channel_placeholder", "Select new channel...")
+        if guild.get_channel(sub["channel_id"]):
+            self.select_channel.default_values = [
+                discord.SelectDefaultValue(id=sub["channel_id"], type=discord.SelectDefaultValueType.channel)]
+        self.edit_message.label = lang.get("alert_edit_btn_message", "✏️ Change Message")
+        self.remove.label = lang.get("alerts_remove_button", "Remove")
+        self.add_item(BackToAlertsButton(bot, lang, row=1))
+
+    @discord.ui.select(cls=discord.ui.ChannelSelect, channel_types=ALERT_CHANNEL_TYPES, row=0)
+    async def select_channel(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
+        await interaction.response.defer()
+        channel = interaction.guild.get_channel(select.values[0].id)
+        mc_id = self.sub["monitored_channel_id"]
+        if channel is None:
+            await interaction.followup.send(error_msg(self.lang.get(
+                "alerts_channel_unknown", "I can't see that channel.")), ephemeral=True)
+            return
+        # update_subscription meldet False nur, wenn es das Abo nicht mehr gibt — das zeigt auch _current_sub
+        await db_stream_alerts.update_subscription(interaction.guild_id, mc_id, channel_id=channel.id)
+        sub = await _current_sub(interaction.guild_id, mc_id)
+        if sub is None:
+            await _gone(self, interaction, self.bot)
+            return
+        content = self.lang.get(
+            "alert_edit_channel_updated", "{nexus_checkmark} Alert channel was changed to {channel}.",
+        ).format(nexus_checkmark=NexusEmojis.CHECKMARK, channel=channel.mention) + channel_warning(self.lang, channel)
+        await show_detail(self, interaction, sub, content=content)
+
+    @discord.ui.button(row=1, style=discord.ButtonStyle.primary)
+    async def edit_message(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AlertMessageModal(self))
+
+    @discord.ui.button(row=1, style=discord.ButtonStyle.danger, emoji="🗑️")
+    async def remove(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.show(interaction, RemoveConfirmView(self), content=self.lang.get(
+            "alerts_remove_confirm", "Really remove **{name}** ({platform})? No more alerts will be posted for them.",
+        ).format(name=discord.utils.escape_markdown(self.sub["streamer_name"]),
+                 platform=PLATFORM_DISPLAY[self.sub["platform"]]["label"]))
+
+
+class AlertMessageModal(NexusModal):
+    def __init__(self, detail: AlertDetailView):
+        lang = detail.lang
+        super().__init__(lang, title=lang.get("alert_message_modal_title", "Edit Custom Message"))
+        self.detail = detail
         self.message_input = discord.ui.TextInput(
             label=lang.get("alert_message_modal_label", "Message (leave empty to remove)"),
             style=discord.TextStyle.paragraph,
-            placeholder=lang.get("alert_add_modal_message_placeholder", "e.g., Let's go, team! 🎉"),
-            default=self.sub.get("message") or "",
+            placeholder=lang.get("alert_add_modal_message_placeholder", "e.g., Let's go, team! 🎉")[:100],
+            default=detail.sub.get("message") or "",
             max_length=200,
             required=False,
         )
@@ -369,223 +738,140 @@ class AlertMessageModal(NexusModal):
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer()
-        new_message = self.message_input.value.strip() or None
+        mc_id = self.detail.sub["monitored_channel_id"]
+        updated = await db_stream_alerts.update_subscription(
+            interaction.guild_id, mc_id, message=self.message_input.value.strip() or None)
+        sub = await _current_sub(interaction.guild_id, mc_id) if updated else None
+        if sub is None:
+            await _gone(self.detail, interaction, self.detail.bot)
+            return
+        await show_detail(self.detail, interaction, sub)
 
-        await db_stream_alerts.update_subscription(
-                    guild_id=interaction.guild_id,
-                    monitored_channel_id=self.sub["monitored_channel_id"],
-                    message=new_message,
-                )
 
-        self.sub["message"] = new_message
-        color = await db_settings.get_color(interaction.guild_id)
-        embed = self.cog._build_edit_embed(self.sub, self.lang, color)
+class RemoveConfirmView(NexusView):
+    """Rückfrage vor dem Entfernen. Abbrechen führt zurück zum Streamer."""
 
-        # Kein eigenes View-Objekt hier zum self.show()en — dieses Modal ist selbst
-        # keine View, daher direktes edit_message (kein alter View-Timeout zu stoppen).
-        await interaction.edit_original_response(
-            embed=embed,
-            view=AlertEditView(self.sub, self.lang, self.cog)
-        )
+    def __init__(self, detail: AlertDetailView):
+        super().__init__(detail.lang, timeout=120)
+        self.bot, self.sub = detail.bot, detail.sub
+        self.confirm.label = detail.lang.get("alerts_remove_button", "Remove")
+        self.cancel.label = detail.lang.get("confirm_no", "Cancel")
 
-class ChannelPickView(NexusView):
-    def __init__(self, sub: dict, lang: dict, cog):
-        super().__init__(lang, owner_id=None, require=None, timeout=60)
-        self.sub = sub
-        self.cog = cog
-        self.select_channel.placeholder = lang.get("alert_edit_channel_placeholder", "Select new channel...")
-
-    @discord.ui.select(cls=discord.ui.ChannelSelect, channel_types=[discord.ChannelType.text], placeholder="Select new channel...")
-    async def select_channel(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
+    @discord.ui.button(style=discord.ButtonStyle.danger, emoji="🗑️")
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer()
-        new_channel = select.values[0]
-        await db_stream_alerts.update_subscription(
-            guild_id=interaction.guild_id,
-            monitored_channel_id=self.sub["monitored_channel_id"],
-            channel_id=new_channel.id,
-        )
-        self.sub["channel_id"] = new_channel.id
-        color = await db_settings.get_color(interaction.guild_id)
-        embed = self.cog._build_edit_embed(self.sub, self.lang, color)
-
-        feedback_text = self.lang.get(
-            "alert_edit_channel_updated",
-            "{nexus_checkmark} Alert-Channel was changed to {channel}."
-        ).format(
-            nexus_checkmark=NexusEmojis.CHECKMARK, 
-            channel=new_channel.mention
-        )
-        feedback_text += channel_warning(self.lang, interaction.guild.get_channel(new_channel.id))
-
-        self.stop()
-        await interaction.edit_original_response(
-            content=feedback_text, 
-            embed=embed, 
-            view=AlertEditView(self.sub, self.lang, self.cog)
-        )
-
-
-class AlertEditView(NexusView):
-    def __init__(self, sub: dict, lang: dict, cog):
-        super().__init__(lang, owner_id=None, require=None, timeout=120)
-        self.sub = sub
-        self.cog = cog
-        self.edit_message_btn.label = lang.get("alert_edit_btn_message", "✏️ Change Message")
-        self.edit_channel_btn.label = lang.get("alert_edit_btn_channel", "📺 Change Channel")
-
-    @discord.ui.button(style=discord.ButtonStyle.primary)
-    async def edit_message_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(AlertMessageModal(self.sub, self.lang, self.cog))
+        monitored = await db_stream_alerts.get_monitored_channel_by_id(self.sub["monitored_channel_id"])
+        try:
+            if monitored is None:
+                raise alert_service.AlertError("not_monitored")
+            await alert_service.remove_alert(interaction.guild_id, monitored)
+        except alert_service.AlertError:
+            await _gone(self, interaction, self.bot)
+            return
+        await back_to_alerts(self, interaction, self.bot, content=self.lang.get(
+            "alert_remove_success", "{nexus_checkmark} `{login}` is no longer being monitored.",
+        ).format(nexus_checkmark=NexusEmojis.CHECKMARK, login=self.sub["streamer_name"]))
 
     @discord.ui.button(style=discord.ButtonStyle.secondary)
-    async def edit_channel_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self.show(
-            interaction,
-            ChannelPickView(self.sub, self.lang, self.cog),
-            content=self.lang.get("alert_edit_pick_channel", "Select the new channel:"),
-            embed=None,
-        )
-
-
-class StreamerSelectView(NexusView):
-    def __init__(self, subs: list[dict], lang: dict, cog):
-        super().__init__(lang, owner_id=None, require=None, timeout=60)
-        self.subs = subs
-        self.cog = cog
-        self.select_streamer.placeholder = lang.get("alert_edit_select_placeholder", "Select a channel...")
-        self.select_streamer.options = [
-            discord.SelectOption(label=s["streamer_name"], value=str(s["monitored_channel_id"]))
-            for s in subs
-        ][:25]
-
-    @discord.ui.select(placeholder="Select a channel...")
-    async def select_streamer(self, interaction: discord.Interaction, select: discord.ui.Select):
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer()
-        chosen_id = int(select.values[0])
-        sub = next(s for s in self.subs if s["monitored_channel_id"] == chosen_id)
-        lang = await get_lang(interaction.guild_id)
-        color = await db_settings.get_color(interaction.guild_id)
-        embed = self.cog._build_edit_embed(sub, lang, color)
-        await self.show(interaction, AlertEditView(sub, lang, self.cog), content=None, embed=embed)
+        sub = await _current_sub(interaction.guild_id, self.sub["monitored_channel_id"])
+        if sub is None:
+            await _gone(self, interaction, self.bot)
+            return
+        await show_detail(self, interaction, sub)
 
-class RoleQuickSetView(NexusView):
-    def __init__(self, lang: dict, guild_id: int, platform_value: str):
-        super().__init__(lang, owner_id=None, require=None, timeout=60)
-        self.guild_id = guild_id
-        self.platform_value = platform_value
-        self._interaction: discord.Interaction | None = None
-        self._message_id: int | None = None
-        self.select_role.placeholder = lang.get("alert_role_prompt_placeholder", "Select a role (optional)...")
 
-    def bind_followup(self, interaction: discord.Interaction, message: discord.Message) -> "RoleQuickSetView":
-        """Diese View lebt auf einer eigenen ephemeren Follow-up-Nachricht, nicht der
-        @original-Antwort — deshalb ein eigener Timeout-Pfad statt bind()."""
-        self._interaction = interaction
-        self._message_id = message.id
-        return self
+# ─── Ping-Rolle ──────────────────────────────────────────────────────────────
 
-    async def on_timeout(self) -> None:
-        for item in self.children:
-            if hasattr(item, "disabled"):
-                item.disabled = True
-        if self._interaction and self._message_id:
-            try:
-                await self._interaction.followup.edit_message(self._message_id, view=self)
-            except discord.HTTPException:
-                pass
+async def show_ping_roles(origin: NexusView, interaction: discord.Interaction, scope: str, *, content: str | None = None):
+    lang = origin.lang
+    premium = await is_premium(interaction.guild_id)
+    roles = await db_stream_alerts.get_ping_roles(interaction.guild_id)
+    description = lang.get(
+        "alerts_ping_desc", "This role is pinged when a streamer goes live or a new video is out.",
+    ) + "\n\n" + _ping_roles_text(roles, lang)
+    if not premium:
+        description += "\n\n" + lang.get("alerts_ping_premium_hint", "With Premium: a separate role for each platform.")
+    embed = discord.Embed(title=f"🔔 {lang.get('alerts_ping_field', 'Ping role')}", description=description,
+                          color=await db_settings.get_color(interaction.guild_id))
+    embed.set_footer(text=NEXUS_FOOTER)
+    view = PingRoleView(origin.bot, lang, scope if premium else "all", roles, premium=premium)
+    await origin.show(interaction, view, embed=embed, content=content)
 
-    @discord.ui.select(cls=discord.ui.RoleSelect, placeholder="Select a role (optional)...", min_values=0, max_values=1)
+
+class PingRoleView(NexusView):
+    """Rollenauswahl für einen Bereich (alle Plattformen oder — mit Premium — eine Plattform). Leeren entfernt die Rolle."""
+
+    def __init__(self, bot, lang: dict, scope: str, roles: dict[str, int], *, premium: bool):
+        super().__init__(lang, timeout=300)
+        self.bot, self.scope = bot, scope
+        if premium:
+            self.select_scope.placeholder = lang.get("alerts_ping_scope_placeholder", "For which platform?")
+            self.select_scope.options = [
+                discord.SelectOption(label=_upper_first(_scope_label(s, lang))[:100], value=s, default=s == scope,
+                                     emoji=PLATFORM_DISPLAY[s]["emoji"] if s in PLATFORM_DISPLAY else "🌐")
+                for s in PING_SCOPES
+            ]
+        else:
+            self.remove_item(self.select_scope)
+        self.select_role.placeholder = lang.get("alerts_ping_role_placeholder", "Role for {scope}…").format(
+            scope=_scope_label(scope, lang))[:150]
+        if roles.get(scope):
+            self.select_role.default_values = [
+                discord.SelectDefaultValue(id=roles[scope], type=discord.SelectDefaultValueType.role)]
+        self.add_item(BackToAlertsButton(bot, lang, row=2))
+
+    @discord.ui.select(row=0)
+    async def select_scope(self, interaction: discord.Interaction, select: discord.ui.Select):
+        await interaction.response.defer()
+        await show_ping_roles(self, interaction, select.values[0])
+
+    @discord.ui.select(cls=discord.ui.RoleSelect, row=1, min_values=0, max_values=1)
     async def select_role(self, interaction: discord.Interaction, select: discord.ui.RoleSelect):
+        await interaction.response.defer()
+        lang, scope = self.lang, self.scope
+        if scope != "all" and not await is_premium(interaction.guild_id):   # Premium inzwischen abgelaufen
+            await show_ping_roles(self, interaction, "all")
+            await interaction.followup.send(error_msg(lang.get(
+                "alerts_ping_platform_premium", "Separate roles per platform require Premium.")), ephemeral=True)
+            return
+        label = _scope_label(scope, lang)
         if not select.values:
-            await interaction.response.edit_message(
-                content=self.lang.get("alert_role_prompt_skipped", "Alright, no ping configured."),
-                view=None,
-            )
+            await db_stream_alerts.remove_ping_role(interaction.guild_id, scope)
+            await show_ping_roles(self, interaction, scope, content=lang.get(
+                "alert_role_removed", "{nexus_checkmark} Ping role for {platform} has been removed.",
+            ).format(nexus_checkmark=NexusEmojis.CHECKMARK, platform=label))
             return
-
         role = select.values[0]
-        try:
-            confirmation_text = self.lang.get("alert_role_set", "{nexus_checkmark} {role} will now be pinged for {platform}.").format(
-                nexus_checkmark=NexusEmojis.CHECKMARK,
-                role=role.mention,
-                platform=self.lang.get("alert_role_all_platforms", "all platforms"),
-            )
-        except KeyError:
-            log.exception("Formatierungsfehler bei alert_role_set — Platzhalter fehlt.")
-            confirmation_text = f"{NexusEmojis.CHECKMARK} {role.mention}"  # simpler Fallback, kann nicht crashen
-        await db_stream_alerts.set_ping_role(self.guild_id, "all", role.id)
-        await interaction.response.edit_message(content=confirmation_text, view=None)
-
-class AddChannelModal(NexusModal):
-    def __init__(self, lang: dict, platform_value: str, platform_label: str, handler, channel: discord.TextChannel):
-        super().__init__(lang, title=lang.get("alert_add_modal_title", "Add {platform} Channel").format(platform=platform_label))
-        self.platform_value = platform_value
-        self.handler = handler
-        self.channel = channel
-
-        fallback = PLATFORM_PLACEHOLDER_FALLBACKS.get(platform_value, "z.B. Username")
-        placeholder_key = f"alert_add_modal_streamer_{platform_value}_placeholder"
-
-        self.streamer_input = discord.ui.TextInput(
-            label=lang.get("alert_add_modal_streamer_label", "Username or Link"),
-            placeholder=lang.get(placeholder_key, fallback),
-            required=True,
-            max_length=200,
-        )
-        self.message_input = discord.ui.TextInput(
-            label=lang.get("alert_add_modal_message_label", "Custom Message (optional)"),
-            style=discord.TextStyle.paragraph,
-            placeholder=lang.get("alert_add_modal_message_placeholder", "e.g., Let's go, team! 🎉"),
-            required=False,
-            max_length=200,
-        )
-        self.add_item(self.streamer_input)
-        self.add_item(self.message_input)
-
-    async def on_submit(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
-        lang = self.lang
-
-        login = self.handler.normalize_input(self.streamer_input.value)
-        if login is None:
-            await interaction.followup.send(
-                error_msg(lang.get("alert_invalid_username", "That doesn't look like a valid Username or Link.")),
-                ephemeral=True,
-            )
+        if role.is_default() or role.managed:
+            await interaction.followup.send(error_msg(lang.get(
+                "alerts_ping_invalid_role", "@everyone and roles managed by an integration can't be used as ping role.")),
+                ephemeral=True)
             return
+        await db_stream_alerts.set_ping_role(interaction.guild_id, scope, role.id)
+        if role.mentionable or interaction.guild.me.guild_permissions.mention_everyone:
+            content = lang.get("alert_role_set", "{nexus_checkmark} {role} will now be pinged for {platform}.").format(
+                nexus_checkmark=NexusEmojis.CHECKMARK, role=role.mention, platform=label)
+        else:
+            content = with_emoji(NexusEmojis.WARNING, lang.get(
+                "alert_role_not_pingable",
+                "{role} was saved, but is currently not marked as mentionable by everyone.\n"
+                "For the ping to actually notify (not just display), enable "
+                "**'Allow anyone to @mention this role'** in Server Settings → Roles → {role}, "
+                "or grant me the 'Mention @everyone, @here, and All Roles' permission.",
+            ).format(role=role.mention))
+        await show_ping_roles(self, interaction, scope, content=content)
 
-        message = self.message_input.value.strip() or None
-        try:
-            await alert_service.add_alert(interaction.guild_id, self.platform_value, login, self.channel.id, message)
-        except alert_service.AlertError as e:
-            if e.reason == "limit" and not await is_premium(interaction.guild_id):
-                premium_max = await db_limits.get_limit(interaction.guild_id, f"stream_alerts_{self.platform_value}", True)
-                if premium_max > e.params["limit"]:
-                    await send_upsell(interaction, lang, "alert_limit", limit=e.params["limit"], max=premium_max,
-                                      platform=PLATFORM_DISPLAY[self.platform_value]["label"])
-                    return
-            await interaction.followup.send(alert_error_text(lang, e, login), ephemeral=True)
-            return
 
-        await interaction.followup.send(
-            lang.get("alert_add_success", "{nexus_checkmark} `{login}` is now being monitored — alerts will be posted in {channel}.").format(
-                nexus_checkmark=NexusEmojis.CHECKMARK, login=login, channel=self.channel.mention,
-            ) + channel_warning(lang, self.channel),
-            ephemeral=True,
-        )
-
-        existing_role = await db_stream_alerts.get_ping_role(interaction.guild_id, self.platform_value)
-        if existing_role is None:
-            role_view = RoleQuickSetView(lang, interaction.guild_id, self.platform_value)
-            role_msg = await interaction.followup.send(
-                lang.get("alert_role_prompt", "🔔 Would you like to set a role to be pinged during live events?"),
-                view=role_view,
-                ephemeral=True,
-                wait=True,
-            )
-            role_view.bind_followup(interaction, role_msg)
+# ─── Cog ─────────────────────────────────────────────────────────────────────
 
 class StreamAlerts(commands.Cog):
+    stream = app_commands.Group(
+        name="stream", description=app_commands.locale_str("cmd_stream_desc"),
+        default_permissions=discord.Permissions(manage_guild=True),
+    )
+
     def __init__(self, bot):
         self.bot = bot
 
@@ -607,289 +893,16 @@ class StreamAlerts(commands.Cog):
     async def _before_finish_streams(self):
         await self.bot.wait_until_ready()
 
-    @app_commands.command(name="alert_add", description=app_commands.locale_str("cmd_alert_add_desc"))
-    @app_commands.default_permissions(manage_guild=True)
+    @stream.command(name="alerts", description=app_commands.locale_str("cmd_stream_alerts_desc"))
     @module_required("stream_alerts")
-    @app_commands.describe(
-        platform=app_commands.locale_str("cmd_alert_platform_desc"),
-        channel=app_commands.locale_str("cmd_alert_channel_desc"),
-    )
-    @app_commands.choices(platform=[
-        app_commands.Choice(name="Twitch", value="twitch"),
-        app_commands.Choice(name="YouTube", value="youtube"),
-        app_commands.Choice(name="Kick", value="kick"),
-    ])
-    async def alert_add(
-        self,
-        interaction: discord.Interaction,
-        platform: app_commands.Choice[str],
-        channel: discord.TextChannel,
-    ):
-        lang = await get_lang(interaction.guild_id)
-        handler = PLATFORM_HANDLERS.get(platform.value)
-        if handler is None:
-            await interaction.response.send_message(
-                error_msg(lang.get("alert_platform_unavailable", "This platform isn't available yet.")),
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.send_modal(
-            AddChannelModal(lang, platform.value, platform.name, handler, channel)
-        )
-
-    @app_commands.command(name="alert_remove", description=app_commands.locale_str("cmd_alert_remove_desc"))
-    @app_commands.default_permissions(manage_guild=True)
-    @module_required("stream_alerts")
-    @app_commands.describe(platform=app_commands.locale_str("cmd_alert_platform_desc"))
-    @app_commands.choices(platform=[
-        app_commands.Choice(name="Twitch", value="twitch"),
-        app_commands.Choice(name="YouTube", value="youtube"),
-        app_commands.Choice(name="Kick", value="kick"),
-    ])
-    async def alert_remove(
-        self,
-        interaction: discord.Interaction,
-        platform: app_commands.Choice[str],
-        streamer: str,
-    ):
+    async def stream_alerts_cmd(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         lang = await get_lang(interaction.guild_id)
-
-        handler = PLATFORM_HANDLERS.get(platform.value)
-        if handler is None:
-            await interaction.followup.send(
-                error_msg(lang.get("alert_platform_unavailable", "This platform isn't available yet.")),
-                ephemeral=True,
-            )
-            return
-
-        login = handler.normalize_input(streamer)
-        if login is None:
-            await interaction.followup.send(
-                error_msg(lang.get("alert_invalid_username", "That doesn't look like a valid Twitch username.")),
-                ephemeral=True,
-            )
-            return
-
-        user = await handler.resolve_user(login)
-        if user is None:
-            await interaction.followup.send(
-                error_msg(lang.get("alert_user_not_found", "User `{login}` was not found.").format(login=login)),
-                ephemeral=True,
-            )
-            return
-
-        external_id = user["id"]
-        monitored = await db_stream_alerts.get_monitored_channel(platform.value, external_id)
-        if monitored is None:
-            await interaction.followup.send(
-                error_msg(lang.get("alert_not_monitored", "`{login}` is not being monitored on this server.").format(login=login)),
-                ephemeral=True,
-            )
-            return
-
-        try:
-            await alert_service.remove_alert(interaction.guild_id, monitored)
-        except alert_service.AlertError as e:
-            await interaction.followup.send(alert_error_text(lang, e, login), ephemeral=True)
-            return
-
-        await interaction.followup.send(
-            lang.get("alert_remove_success", "{nexus_checkmark} `{login}` is no longer being monitored.").format(
-                nexus_checkmark=NexusEmojis.CHECKMARK, login=login,
-            ),
-            ephemeral=True,
-        )
-
-    @alert_remove.autocomplete("streamer")
-    async def alert_remove_autocomplete(self, interaction: discord.Interaction, current: str):
-        selected_platform = interaction.namespace.platform or "twitch"
-        subs = await db_stream_alerts.get_subscriptions_for_guild(interaction.guild_id)
-        return [
-            app_commands.Choice(name=f"{s['streamer_name']} ({s['platform']})", value=s['streamer_name'])
-            for s in subs
-            if s["platform"] == selected_platform and current.lower() in s["streamer_name"].lower()
-        ][:25]
-
-    @app_commands.command(name="alert_list", description=app_commands.locale_str("cmd_alert_list_desc"))
-    @app_commands.default_permissions(manage_guild=True)
-    @module_required("stream_alerts")
-    async def alert_list(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
-        lang = await get_lang(interaction.guild_id)
-        subs = await db_stream_alerts.get_subscriptions_for_guild(interaction.guild_id)
-
-        if not subs:
-            await interaction.followup.send(
-                lang.get("alert_list_empty", "No monitored channels on this server."),
-                ephemeral=True,
-            )
-            return
-
-        grouped: dict[str, list[dict]] = {}
-        for s in subs:
-            grouped.setdefault(s["platform"], []).append(s)
-
-        color = await db_settings.get_color(interaction.guild_id)
-        embed = discord.Embed(
-            title=lang.get("alert_list_title", "{broadcast} Überwachte Kanäle").format(broadcast=NexusEmojis.Modules.BROADCAST),
-            color=color,
-        )
-
-        for platform in ("twitch", "youtube", "kick"):
-            entries = grouped.get(platform)
-            if not entries:
-                continue
-
-            premium = await is_premium(interaction.guild_id)
-            limit = await db_limits.get_limit(interaction.guild_id, f"stream_alerts_{platform}", premium)
-            sorted_entries = sorted(entries, key=lambda s: s["created_at"])
-
-            display = PLATFORM_DISPLAY.get(platform, {"emoji": "❔", "label": platform.capitalize()})
-            
-            # Einträge mit Blockquotes (>) als saubere Kacheln formatieren
-            entry_blocks = []
-            for i, s in enumerate(sorted_entries):
-                if i >= limit:
-                    status_text = lang.get("alert_inactive_premium", "⏸️ Inactive (Premium limit)")
-                else:
-                    status_text = lang.get("alert_live", "🔴 Live") if s["live"] else lang.get("alert_offline", "⚫ Offline")
-                
-                # Mit "> " formatieren für den Card-Look
-                entry_blocks.append(f"> **{s['streamer_name']}** — {status_text} — <#{s['channel_id']}>")
-
-            embed.add_field(
-                name=f"{display['emoji']} {display['label']}",
-                value="\n".join(entry_blocks),
-                inline=False,
-            )
-
-        embed.set_footer(text=NEXUS_FOOTER)
-        await interaction.followup.send(embed=embed, ephemeral=True)
-
-    @app_commands.command(name="alert_role", description=app_commands.locale_str("cmd_alert_role_desc"))
-    @app_commands.default_permissions(manage_guild=True)
-    @module_required("stream_alerts")
-    @app_commands.describe(role=app_commands.locale_str("cmd_alert_role_role_desc"))
-    @app_commands.describe(platform=app_commands.locale_str("cmd_alert_role_platform_desc"))
-    @app_commands.choices(platform=[
-        app_commands.Choice(name="Twitch", value="twitch"),
-        app_commands.Choice(name="YouTube", value="youtube"),
-        app_commands.Choice(name="Kick", value="kick"),
-    ])
-    async def alert_role(
-        self,
-        interaction: discord.Interaction,
-        role: discord.Role = None,
-        platform: app_commands.Choice[str] = None,
-    ):
-        await interaction.response.defer(ephemeral=True)
-        lang = await get_lang(interaction.guild_id)
-        premium = await is_premium(interaction.guild_id)
-
-        fallback_notice = ""
-        if platform is not None and not premium:
-            platform = None  # Fällt zurück auf 'all'
-            fallback_notice = lang.get(
-                "alert_role_platform_premium",
-                "\n*Note: Platform-specific roles require Premium. Setting role for all platforms instead.*"
-            )
-
-        target_platform = platform.value if platform else "all"
-        label = platform.name if platform else lang.get("alert_role_all_platforms", "all platforms")
-        if role is None:
-            await db_stream_alerts.remove_ping_role(interaction.guild_id, target_platform)
-            await interaction.followup.send(
-                lang.get("alert_role_removed", "{nexus_checkmark} Ping role for {platform} has been removed.").format(
-                    nexus_checkmark=NexusEmojis.CHECKMARK, platform=label
-                ) + fallback_notice,
-                ephemeral=True,
-            )
-            return
-        bot_member = interaction.guild.me
-        can_ping = role.mentionable or bot_member.guild_permissions.mention_everyone
-
-        await db_stream_alerts.set_ping_role(interaction.guild_id, target_platform, role.id)
-
-        if not can_ping:
-            await interaction.followup.send(
-                with_emoji(NexusEmojis.WARNING, lang.get(
-                    "alert_role_not_pingable",
-                    "{role} was saved, but is currently not marked as mentionable by everyone.\n"
-                    "For the ping to actually notify (not just display), enable "
-                    "**'Allow anyone to @mention this role'** in Server Settings → Roles → {role}, "
-                    "or grant me the 'Mention @everyone, @here, and All Roles' permission.",
-                ).format(role=role.mention)) + fallback_notice,
-                ephemeral=True,
-            )
-            return
-
-        await interaction.followup.send(
-            lang.get("alert_role_set", "{nexus_checkmark} {role} will now be pinged for {platform}.").format(
-                nexus_checkmark=NexusEmojis.CHECKMARK, 
-                role=role.mention, 
-                platform=label
-            ) + fallback_notice,
-            ephemeral=True,
-        )
-
-    def _build_edit_embed(self, sub: dict, lang: dict, color: int) -> discord.Embed:
-        display = PLATFORM_DISPLAY.get(sub["platform"], {"emoji": "❔", "label": sub["platform"].capitalize()})
-        embed = discord.Embed(
-            title=f"{display['emoji']} {sub['streamer_name']} ({display['label']})",
-            color=color,
-        )
-        embed.add_field(name=lang.get("alert_edit_channel_field", "📺 Channel"), value=f"<#{sub['channel_id']}>", inline=True)
-        embed.add_field(
-            name=lang.get("alert_edit_message_field", "💬 Message"),
-            value=sub.get("message") or lang.get("alert_edit_no_message", "*None set*"),
-            inline=False,
-        )
-        embed.set_footer(text=lang.get("alert_edit_role_hint", "Change ping role: /alert_role"))
-        return embed
-
-    @app_commands.command(name="alert_edit", description=app_commands.locale_str("cmd_alert_edit_desc"))
-    @app_commands.default_permissions(manage_guild=True)
-    @module_required("stream_alerts")
-    @app_commands.describe(platform=app_commands.locale_str("cmd_alert_platform_desc"))
-    @app_commands.choices(platform=[
-        app_commands.Choice(name="Twitch", value="twitch"),
-        app_commands.Choice(name="YouTube", value="youtube"),
-        app_commands.Choice(name="Kick", value="kick"),
-    ])
-    async def alert_edit(self, interaction: discord.Interaction, platform: app_commands.Choice[str]):
-        await interaction.response.defer(ephemeral=True)
-        lang = await get_lang(interaction.guild_id)
-        all_subs = await db_stream_alerts.get_subscriptions_for_guild(interaction.guild_id)
-        subs = [s for s in all_subs if s["platform"] == platform.value]
-
-        if not subs:
-            await interaction.followup.send(
-                error_msg(lang.get("alert_edit_none_for_platform", "Nothing is currently being monitored on this platform.")),
-                ephemeral=True,
-            )
-            return
-
-        color = await db_settings.get_color(interaction.guild_id)
-
-        if len(subs) == 1:
-            embed = self._build_edit_embed(subs[0], lang, color)
-            view = AlertEditView(subs[0], lang, self)
-            await interaction.followup.send(embed=embed, view=view, ephemeral=True)
-            view.bind(interaction)
-            return
-
-        view = StreamerSelectView(subs, lang, self)
-        await interaction.followup.send(
-            lang.get("alert_edit_pick_streamer", "Which channel would you like to edit?"),
-            view=view,
-            ephemeral=True,
-        )
+        embed, view = await alerts_panel(self.bot, interaction.guild, lang)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
         view.bind(interaction)
 
-    @app_commands.command(name="stream_schedule", description=app_commands.locale_str("cmd_stream_schedule_desc"))
-    @app_commands.default_permissions(manage_guild=True)
+    @stream.command(name="schedule", description=app_commands.locale_str("cmd_stream_schedule_desc"))
     @module_required("stream_alerts")
     async def stream_schedule_cmd(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
@@ -900,6 +913,7 @@ class StreamAlerts(commands.Cog):
             return
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
         view.bind(interaction)
+
 
 async def setup(bot):
     await bot.add_cog(StreamAlerts(bot))

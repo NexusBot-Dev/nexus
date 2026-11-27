@@ -10,6 +10,7 @@ from emojis import NexusEmojis
 from systems.hierarchy import can_act_on_member, can_manage_role, format_issue, Issue
 from systems.ui import error_msg, with_emoji
 from systems.timeouts import MAX_TIMEOUT_MINUTES, timeout_until
+from datetime import UTC
 
 log = logging.getLogger(__name__)
 
@@ -636,8 +637,8 @@ class Moderation(commands.Cog):
         lang = await get_lang(interaction.guild_id)
         color = await db_settings.get_color(interaction.guild_id)
 
-        from datetime import datetime, timedelta, timezone
-        two_weeks_ago = datetime.now(timezone.utc) - timedelta(days=14)
+        from datetime import datetime, timedelta
+        two_weeks_ago = datetime.now(UTC) - timedelta(days=14)
 
         def only_new_messages(message: discord.Message):
             return message.created_at > two_weeks_ago

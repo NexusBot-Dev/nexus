@@ -5,7 +5,7 @@ import time
 import config
 import database.database as db
 import discord
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from discord.ext import commands, tasks
 from systems.hierarchy import can_use_channel, format_issue
 
@@ -24,7 +24,7 @@ def _to_epoch(value) -> int:
     """bot.started_at may be a datetime (naive = UTC) or a unix timestamp; fall back to now."""
     if isinstance(value, datetime):
         if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
+            value = value.replace(tzinfo=UTC)
         return int(value.timestamp())
     if isinstance(value, (int, float)) and value > 0:
         return int(value)

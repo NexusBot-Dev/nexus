@@ -1,5 +1,4 @@
 import aiohttp
-import asyncio
 import logging
 import discord
 from config import TOPGG_TOKEN
@@ -41,7 +40,7 @@ async def _topgg_request(method: str, url: str, json_data: dict | list):
             async with session.request(method, url, json=json_data, headers=headers) as resp:
                 text = await resp.text()
                 return resp.status, text
-    except (asyncio.TimeoutError, aiohttp.ClientError) as e:
+    except (TimeoutError, aiohttp.ClientError) as e:
         log.warning("⚠️ Top.gg API nicht erreichbar oder Timeout: %s", e)
         return None, str(e)
 

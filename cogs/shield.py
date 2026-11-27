@@ -4,7 +4,7 @@ import discord
 import asyncio
 from discord.ext import commands, tasks
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Literal
 from database import db_settings
 from database import db_automod
@@ -58,7 +58,7 @@ DANGEROUS_PERMS = {
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 
 def _cache_restore_entry(guild_id: int, entry_type: str, data: dict) -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cached = _restore_cache[guild_id]
     cached = [e for e in cached if now - e["timestamp"] < timedelta(seconds=RESTORE_WINDOW)]
     cached.append({"timestamp": now, "type": entry_type, "data": data})
@@ -155,7 +155,7 @@ def _on_background_task_done(task: asyncio.Task) -> None:
 
 async def _pause_all_invites(guild: discord.Guild) -> bool:
     try:
-        pause_until = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
+        pause_until = (datetime.now(UTC) + timedelta(hours=24)).isoformat()
         route = discord.http.Route("PUT", f"/guilds/{guild.id}/incident-actions")
         await guild._state.http.request(
             route,
@@ -527,7 +527,7 @@ class Shield(commands.Cog):
     @tasks.loop(minutes=10)
     async def _cleanup_memory_trackers(self):
         try:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             removed_tracker_entries = 0
             for guild_id in list(_shield_action_tracker.keys()):
                 for user_id in list(_shield_action_tracker[guild_id].keys()):
@@ -678,7 +678,7 @@ class Shield(commands.Cog):
         # extra.count-Absicherung gegen gebündelte Events
         action_count = getattr(entry.extra, "count", 1) or 1
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         user_actions = [
             e for e in _shield_action_tracker[guild.id][user.id]
             if now - e["timestamp"] < timedelta(seconds=SHIELD_WINDOW_SECONDS)

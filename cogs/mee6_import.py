@@ -1,6 +1,6 @@
 import logging
 import discord
-from datetime import timezone
+from datetime import UTC
 from discord import app_commands
 from discord.ext import commands
 from cogs.utils import get_lang, module_required, post_logging
@@ -41,7 +41,7 @@ class Mee6Import(commands.Cog):
 
         cfg = await db_levels.get_levels_settings(guild.id)
         if imported_at := cfg.get("mee6_imported_at"):
-            ts = int(imported_at.replace(tzinfo=timezone.utc).timestamp())
+            ts = int(imported_at.replace(tzinfo=UTC).timestamp())
             await interaction.followup.send(
                 lang.get(
                     "mee6_already",

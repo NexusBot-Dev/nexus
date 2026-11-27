@@ -23,13 +23,16 @@ async def get_excluded(ctx: DashCtx) -> dict:
     guild, guild_id = ctx.guild, ctx.guild_id
 
     excluded = await db_levels.get_excluded_channels(guild_id)
+    excluded_roles = await db_levels.get_excluded_roles(guild_id)
     targets = [_exclude_target(c) for c in (*guild.categories, *guild.text_channels, *guild.forums, *guild.voice_channels)]
     known = {t["id"] for t in targets}
     return {
-        # Gelöschte Channels werden ausgeblendet und beim nächsten Speichern entfernt
+        # Gelöschte Channels und Rollen werden ausgeblendet und beim nächsten Speichern entfernt
         "excluded_ids": [str(cid) for cid in sorted(excluded) if str(cid) in known],
         "targets": targets,
         "limit": MAX_EXCLUDED,
+        "excluded_role_ids": [str(rid) for rid in sorted(excluded_roles) if guild.get_role(rid)],
+        "role_limit": MAX_EXCLUDED,
     }
 
 @register_action("leveling", "set-excluded")
@@ -49,6 +52,27 @@ async def set_excluded(ctx: DashCtx) -> dict:
 
     await db_levels.set_excluded_channels(guild_id, ids)
     return {"excluded_ids": [str(cid) for cid in ids]}
+
+@register_action("leveling", "set-excluded-roles")
+async def set_excluded_roles(ctx: DashCtx) -> dict:
+    guild, guild_id, payload = ctx.guild, ctx.guild_id, ctx.payload
+    raw = payload.get("role_ids")
+    if not isinstance(raw, list) or not all(str(i).isdigit() for i in raw):
+        raise InvalidRequest("role_ids muss eine Liste gültiger IDs sein")
+
+    ids = sorted({int(i) for i in raw})
+    if len(ids) > MAX_EXCLUDED:
+        raise DashboardError("dash_err_lvl_excluded_roles_limit", max=MAX_EXCLUDED)
+
+    for rid in ids:
+        role = guild.get_role(rid)
+        # @everyone würde XP für alle abschalten (dafür gibt es den Modul-Schalter); Rollen von Integrationen
+        # (Booster, Bots) stehen nicht in guild/roles und lassen sich darum auch hier nicht ausschließen
+        if role is None or role.is_default() or role.managed:
+            raise DashboardError("dash_err_lvl_exclude_invalid_role")
+
+    await db_levels.set_excluded_roles(guild_id, ids)
+    return {"excluded_role_ids": [str(rid) for rid in ids]}
 
 @register_action("leveling", "list-roles")
 async def list_roles(ctx: DashCtx) -> dict:

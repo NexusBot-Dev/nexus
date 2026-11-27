@@ -1,6 +1,6 @@
 """/stream_schedule: Button „Text & Bild“ mit Formular (cogs/stream_alerts.py: ScheduleCustomModal) — Premium."""
 import io
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import discord
 import pytest
@@ -15,7 +15,7 @@ from tests.fakes import FakeInteraction
 from tests.stream_schedule_fakes import cover, follow, segment
 from translations import TRANSLATIONS
 
-SOON = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
+SOON = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1)
 TEMPLATE = "Heute {category}: {title} – {link}"
 
 

@@ -6,7 +6,7 @@ z. B. welcome_msg_panel_title bzw. boost_msg_panel_title.
 """
 import discord
 from dataclasses import dataclass
-from typing import Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from database import db_limits, db_settings
 from emojis import NexusEmojis
 from systems.premium import is_premium

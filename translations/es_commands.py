@@ -78,7 +78,7 @@ COMMANDS: dict[str, str] = {
     "cmd_remove_amount_desc":   "Cantidad de EXP a quitar",
     "cmd_level_roles_desc":     "Gestionar roles por nivel",
     "cmd_levelup_channel_desc": "Establece el canal para los mensajes de subida de nivel",
-    "cmd_xp_channels_desc": "Elegir canales en los que no se gana XP",
+    "cmd_xp_channels_desc": "Elegir canales y roles que no ganan XP",
     "cmd_xp_settings_desc": "Ajustar la XP por mensaje y la XP de voz",
 
     # ─── MEE6 Importer Commands ─────────────────────────────────────────
@@ -93,15 +93,8 @@ COMMANDS: dict[str, str] = {
     "cmd_rr_edit_param_desc":   "El mensaje de roles por reacción que quieres editar",
 
     # ─── Stream Alert Commands ───────────────────────────────────────
-    "cmd_alert_add_desc":       "Añade un canal para monitorizar",
-    "cmd_alert_remove_desc":    "Elimina un canal de la monitorización",
-    "cmd_alert_list_desc":      "Muestra todos los canales monitorizados",
-    "cmd_alert_role_desc":      "Establece un rol para mencionar en alertas de stream",
-    "cmd_alert_role_role_desc": "Elige un rol — déjalo vacío para eliminarlo",
-    "cmd_alert_role_platform_desc": "Solo Premium: asignar para una plataforma específica",
-    "cmd_alert_platform_desc":  "Selecciona la plataforma (ej. Twitch, YouTube)",
-    "cmd_alert_channel_desc":   "¿En qué canal se deben publicar las alertas?",
-    "cmd_alert_edit_desc":      "Modifica el canal o mensaje de un directo monitorizado",
+    "cmd_stream_desc": "Alertas de stream y horario",
+    "cmd_stream_alerts_desc": "Gestiona las alertas de stream: streamers, canales, rol de mención",
     "cmd_stream_schedule_desc": "Crea eventos del servidor a partir del horario de Twitch",
 
     # ─── Announcement Commands ───────────────────────────────────────

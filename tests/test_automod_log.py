@@ -68,6 +68,31 @@ async def test_blockieren_und_timeout_ergeben_einen_eintrag(guild, log_channel):
     assert field(embed, "automod_log_message") == "> Das ist ein **böses** Wort"
 
 
+async def test_gleiche_nachricht_zweimal_zwei_eintraege(guild, log_channel):
+    """Spammer schickt dieselbe Nachricht kurz hintereinander: Discord meldet je Verstoß Blockieren und Timeout,
+    ohne gemeinsame ID. Ein zweites „Blockiert“ ist ein zweiter Verstoß, kein Doppel."""
+    rule = guild.add_automod_rule("Wortfilter", KEYWORD, keyword_filter=["böse*"])
+    timeout = discord.AutoModRuleAction(duration=timedelta(minutes=10))
+    await asyncio.gather(
+        automod_log.handle_action(execution(guild, rule)),
+        automod_log.handle_action(execution(guild, rule)),
+        automod_log.handle_action(execution(guild, rule, timeout)),
+        automod_log.handle_action(execution(guild, rule, timeout)),
+    )
+    embeds = log_embeds(log_channel)
+    assert len(embeds) == 2
+    both = "\n".join([t("automod_log_blocked"), t("automod_log_timeout", duration=t("automod_log_minutes", n=10))])
+    assert [field(e, "automod_log_measures") for e in embeds] == [both, both]
+    assert automod_log._pending == {}
+
+
+async def test_drei_gleiche_nachrichten_nur_blockiert(guild, log_channel):
+    rule = guild.add_automod_rule("Anti-Spam", SPAM)
+    await asyncio.gather(*(automod_log.handle_action(execution(guild, rule, keyword=None)) for _ in range(3)))
+    assert len(log_embeds(log_channel)) == 3
+    assert automod_log._pending == {}
+
+
 async def test_verschiedene_nutzer_getrennte_eintraege(guild, log_channel):
     rule = guild.add_automod_rule("Anti-Spam", SPAM)
     await asyncio.gather(

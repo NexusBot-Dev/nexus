@@ -1,5 +1,5 @@
 """Notbremse: Mit RELEASED = False ist der Streamplan nur auf dem Dev-Server nutzbar (stream_schedule.is_available)."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import pytest
 
@@ -9,7 +9,7 @@ from tests.conftest import t
 from tests.stream_schedule_fakes import follow, segment
 
 SA = "stream_alerts"
-SOON = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
+SOON = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1)
 
 
 @pytest.fixture(autouse=True)

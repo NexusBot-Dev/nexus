@@ -122,7 +122,7 @@ async def fetch_leaderboard(
                     await on_progress(len(data.players))
                 page += 1
                 await asyncio.sleep(REQUEST_PAUSE)
-    except (asyncio.TimeoutError, aiohttp.ClientError) as e:
+    except (TimeoutError, aiohttp.ClientError) as e:
         raise Mee6Unavailable(str(e)) from e
 
     log.info("MEE6-Leaderboard von %s geladen: %s Spieler, %s Rollenbelohnungen.", guild_id, len(data.players), len(data.rewards))

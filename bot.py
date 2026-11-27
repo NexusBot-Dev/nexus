@@ -8,7 +8,7 @@ from discord.ext import commands
 from database import init_pool, close_pool
 from config import DISCORD_TOKEN, DEV_GUILD_ID, SUPPORT_GUILD_ID, NEXUS_COLOR, INVITE_URL, NEXUS_FOOTER, APPLICATION_ID, SUPPORT_INVITE_URL
 from translations import TRANSLATIONS, LOCALE_MAP, COMMAND_LOCALES
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from cachetools import TTLCache
 from lists.topgg import post_commands_to_topgg
 from lists.discordbotlist import post_commands_to_dbl
@@ -87,7 +87,7 @@ class Nexus(commands.AutoShardedBot):
         self._initial_sync_done = False
         self._upload_task: asyncio.Task | None = None
         self._sync_retry_task: asyncio.Task | None = None
-        self.started_at = datetime.now(timezone.utc)
+        self.started_at = datetime.now(UTC)
 
     # ─── Startup ────────────────────────────────────────────────────────
 

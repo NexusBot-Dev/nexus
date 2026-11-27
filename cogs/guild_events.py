@@ -1,11 +1,12 @@
 import logging
 import discord
 from discord.ext import commands, tasks
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from cogs.setup import SetupView, RestoreView
 from config import NEXUS_COLOR
 from database import db_settings
 from systems.premium import grant_early_bird_premium
+from systems import stream_alert_service
 from translations import TRANSLATIONS, LOCALE_MAP
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,11 @@ class GuildEvents(commands.Cog):
             await db_settings.delete_old_guilds(days=GUILD_RETENTION_DAYS)
         except Exception:
             log.exception("[GUILD-CLEANUP] Fehler beim Löschen alter Guilds.")
+        # Auch nach einem Fehler oben: erwischt ebenso Abos, die über die Danger Zone sofort gelöscht wurden
+        try:
+            await stream_alert_service.prune_orphaned_channels()
+        except Exception:
+            log.exception("[GUILD-CLEANUP] Fehler beim Löschen verwaister Streamer.")
 
     @cleanup_old_guilds.before_loop
     async def _before_cleanup_old_guilds(self):
@@ -56,8 +62,8 @@ class GuildEvents(commands.Cog):
         grant_early_bird = False
 
         if settings and settings["left_at"]:
-            left_at = settings["left_at"].replace(tzinfo=timezone.utc)
-            days_gone = (datetime.now(timezone.utc) - left_at).days
+            left_at = settings["left_at"].replace(tzinfo=UTC)
+            days_gone = (datetime.now(UTC) - left_at).days
 
             if days_gone < GUILD_RETENTION_DAYS:
                 # Reaktivieren: Altes Setup behalten
@@ -150,7 +156,7 @@ class GuildEvents(commands.Cog):
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild):
         try:
-            await db_settings.update_guild(guild.id, left_at=datetime.now(timezone.utc))
+            await db_settings.update_guild(guild.id, left_at=datetime.now(UTC))
             log.info("Nexus wurde von %s entfernt.", guild.name)
         except Exception:
             log.exception("left_at für Guild %s (%s) konnte nicht gesetzt werden – wird beim nächsten Sync nachgezogen.", guild.name, guild.id)

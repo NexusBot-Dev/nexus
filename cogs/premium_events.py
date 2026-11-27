@@ -1,6 +1,6 @@
 import logging
 import discord
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from cachetools import TTLCache
 from discord.ext import commands, tasks
 
@@ -86,7 +86,7 @@ class PremiumEvents(commands.Cog):
             return
         ends = entitlement.ends_at
         log.info("💳 Entitlement-Update für Guild %s: id=%s ends_at=%s", entitlement.guild_id, entitlement.id, ends)
-        if ends is not None and ends <= datetime.now(timezone.utc):
+        if ends is not None and ends <= datetime.now(UTC):
             await remove_premium(self.bot, entitlement.guild_id, reason="Discord Store Abo ausgelaufen")
         elif ends is not None:
             # Künftiges Ende: Datum übernehmen

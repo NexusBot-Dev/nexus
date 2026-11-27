@@ -1,6 +1,6 @@
 import discord
 from dataclasses import dataclass
-from typing import Callable, Awaitable
+from collections.abc import Callable, Awaitable
 
 @dataclass(frozen=True, slots=True)
 class DashCtx:

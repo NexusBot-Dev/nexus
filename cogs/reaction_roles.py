@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import re
 import discord
@@ -378,7 +377,7 @@ class EmojiInputView(NexusView):
                 )
                 break
 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 await interaction.edit_original_response(
                     embed=_step_emoji_embed(self.role, self.lang, await db_settings.get_color(interaction.guild_id)),
                     view=EmojiInputView(self.bot, self.owner_id, self.channel, self.panel_message, self.role, self.lang, from_edit=self.from_edit),

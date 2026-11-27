@@ -8,7 +8,7 @@ import asyncio
 from aiohttp import web
 from discord.ext import commands
 from config import TWITCH_WEBHOOK_SECRET, DASHBOARD_TOKEN, KICK_PUBLIC_KEY
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, UTC
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.exceptions import InvalidSignature
@@ -42,7 +42,7 @@ def _timestamp_valid(timestamp: str) -> bool:
         return False
     if msg_time.tzinfo is None:
         return False
-    diff = (datetime.now(timezone.utc) - msg_time).total_seconds()
+    diff = (datetime.now(UTC) - msg_time).total_seconds()
     return -60 <= diff <= MAX_MESSAGE_AGE.total_seconds()
 
 class WebhookServer(commands.Cog):
@@ -100,7 +100,7 @@ class WebhookServer(commands.Cog):
     def _seen_before(self, msg_id: str) -> bool:
         if msg_id in self._processed_messages:
             return True
-        self._processed_messages[msg_id] = datetime.now(timezone.utc)
+        self._processed_messages[msg_id] = datetime.now(UTC)
         if len(self._processed_messages) > MAX_PROCESSED_MESSAGES:
             self._processed_messages.popitem(last=False)
         return False
@@ -132,7 +132,7 @@ class WebhookServer(commands.Cog):
             return web.json_response({"ok": False, "error": "internal_error"}, status=500)
 
     async def _get_kick_public_key(self, force_refresh: bool = False):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         # Gecachten Key direkt liefern, außer Refresh ist explizit angefordert
         if self._kick_public_key is not None and not force_refresh:
@@ -191,7 +191,7 @@ class WebhookServer(commands.Cog):
             log.warning("Kick-Webhook: Nachricht zu alt (%r), abgelehnt.", timestamp)
             return False
 
-        signed_payload = f"{message_id}.{timestamp}.".encode("utf-8") + body
+        signed_payload = f"{message_id}.{timestamp}.".encode() + body
 
         try:
             sig_bytes = base64.b64decode(signature, validate=True)

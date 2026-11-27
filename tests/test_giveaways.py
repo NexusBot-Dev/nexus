@@ -1,6 +1,6 @@
 """Giveaways in Discord (cogs/giveaways.py): Abbrechen, Beitreten, Formular-Prüfungen."""
 import types
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 from cogs.giveaways import DURATIONS, AddGiveawayModal, Giveaways, GiveawayJoinView, post_giveaway
 from database import db_giveaways
@@ -20,7 +20,7 @@ def cog(bot) -> Giveaways:
 
 
 async def start(guild, channel) -> dict:
-    end = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=1)
+    end = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=1)
     await post_giveaway(guild_id=guild.id, host_id=guild.admin.id, channel=channel, prize="Steam-Key",
                         description=None, winners_count=1, end_utc=end, lang=LANG)
     [message] = channel.messages.values()

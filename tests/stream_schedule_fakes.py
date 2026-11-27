@@ -1,5 +1,5 @@
 """Nachgebaute Twitch-Streampläne für die Tests von systems/stream_schedule.py und /stream_schedule."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import io
 
@@ -9,7 +9,7 @@ from PIL import Image
 from database import db_stream_alerts, db_stream_schedule
 from systems import stream_schedule, twitch_api
 
-NOW = datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
 IMAGE = b"\x89PNG offline-bild"
 
 

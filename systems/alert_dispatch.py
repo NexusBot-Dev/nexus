@@ -8,7 +8,7 @@ import asyncio
 import logging
 import discord
 from datetime import datetime, timedelta
-from typing import Callable
+from collections.abc import Callable
 from cogs.utils import get_lang
 from config import NEXUS_COLOR, NEXUS_FOOTER
 from database import db_limits, db_stream_alerts

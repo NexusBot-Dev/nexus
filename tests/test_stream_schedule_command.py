@@ -1,6 +1,6 @@
 """/stream_schedule: Streamplan-Abgleich pro Twitch-Kanal ein- und ausschalten (cogs/stream_alerts.py)."""
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import discord
 import pytest
@@ -19,7 +19,7 @@ from translations import TRANSLATIONS
 RELEASED_AT_IMPORT = stream_schedule.RELEASED   # vor jeder Fixture gelesen
 
 # Der Befehl gleicht sofort ab — mit der echten Uhrzeit, also Termine relativ zu jetzt
-SOON = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
+SOON = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1)
 
 
 @pytest.fixture(autouse=True)
@@ -232,7 +232,7 @@ async def test_gleichzeitig_einschalten_haelt_das_limit(guild, bot, twitch):
 # ── Hilfe, Texte, Premium-Übersicht ──────────────────────────────────────────────────────────
 
 def test_in_der_hilfe():
-    assert MODULE_INFO["Stream Alerts"]["commands"]["stream_schedule"] == "help_cmd_stream_schedule"
+    assert MODULE_INFO["Stream Alerts"]["commands"]["stream schedule"] == "help_cmd_stream_schedule"
 
 
 def test_freigegeben_auf_allen_servern():
@@ -244,11 +244,11 @@ def test_hilfe_zeigt_nur_befehle_dieses_servers():
     from cogs.help import HelpView
     lang = TRANSLATIONS["de"]
     modules = {"stream_alerts": True}
-    elsewhere = HelpView(1, lang, 0, modules, available={"alert_add", "alert_list"})
-    assert "/stream_schedule" not in elsewhere._module_embed("Stream Alerts").description
-    assert "/alert_add" in elsewhere._module_embed("Stream Alerts").description
-    on_dev = HelpView(1, lang, 0, modules, available={"alert_add", "alert_list", "stream_schedule"})
-    assert "/stream_schedule" in on_dev._module_embed("Stream Alerts").description
+    elsewhere = HelpView(1, lang, 0, modules, available={"stream", "stream alerts"})
+    assert "/stream schedule" not in elsewhere._module_embed("Stream Alerts").description
+    assert "/stream alerts" in elsewhere._module_embed("Stream Alerts").description
+    on_dev = HelpView(1, lang, 0, modules, available={"stream", "stream alerts", "stream schedule"})
+    assert "/stream schedule" in on_dev._module_embed("Stream Alerts").description
 
 
 def test_texte_in_allen_sprachen():

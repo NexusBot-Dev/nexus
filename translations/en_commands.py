@@ -78,7 +78,7 @@ COMMANDS: dict[str, str] = {
     "cmd_remove_amount_desc":   "The amount of XP to remove",
     "cmd_level_roles_desc":     "Manage level roles",
     "cmd_levelup_channel_desc": "Set the channel for level-up messages",
-    "cmd_xp_channels_desc":     "Choose channels that earn no XP",
+    "cmd_xp_channels_desc":     "Choose channels and roles that earn no XP",
     "cmd_xp_settings_desc": "Set XP per message and voice XP",
 
     # ─── MEE6 Importer Commands ─────────────────────────────────────────
@@ -93,15 +93,8 @@ COMMANDS: dict[str, str] = {
     "cmd_rr_edit_param_desc":   "The reaction role message to edit",
 
     # ─── Stream Alert Commands ────────────────────────────────────────
-    "cmd_alert_add_desc":     "Adds a channel to be monitored",
-    "cmd_alert_remove_desc":  "Removes a channel from monitoring",
-    "cmd_alert_list_desc":    "Displays all monitored channels",
-    "cmd_alert_role_desc":    "Sets a role to be pinged for stream alerts",
-    "cmd_alert_role_role_desc": "Set a role — leave empty to remove it",
-    "cmd_alert_role_platform_desc": "Premium only: Set for a specific platform instead of all",
-    "cmd_alert_platform_desc":      "Select the platform (e.g. Twitch, YouTube)",
-    "cmd_alert_channel_desc":            "Which channel should the alerts be posted in?",
-    "cmd_alert_edit_desc": "Changes the channel or message of a monitored channel",
+    "cmd_stream_desc": "Stream alerts and stream schedule",
+    "cmd_stream_alerts_desc": "Manage stream alerts: streamers, channels, ping role",
     "cmd_stream_schedule_desc": "Creates server events from the Twitch stream schedule",
 
     # ─── Announcement Commands ───────────────────────────────────────

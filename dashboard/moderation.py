@@ -18,7 +18,7 @@ async def ensure_members_cached(guild: discord.Guild) -> None:
             return
         try:
             await asyncio.wait_for(guild.chunk(), timeout=10)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
 
 @register_action("moderation", "list-bans")

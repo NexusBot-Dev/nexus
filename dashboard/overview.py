@@ -1,5 +1,5 @@
 import asyncio
-from datetime import timezone
+from datetime import UTC
 
 from .registry import register_action, DashCtx
 from .guild_info import get_guild_info
@@ -16,7 +16,7 @@ def _iso_utc(value) -> str | None:
     if value is None:
         return None
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
+        value = value.replace(tzinfo=UTC)
     return value.isoformat()
 
 

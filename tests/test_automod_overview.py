@@ -11,7 +11,7 @@ from database import db_automod
 from emojis import NexusEmojis
 from systems import automod_rules
 from tests.conftest import t
-from tests.fakes import FakeInteraction
+from tests.fakes import FakeInteraction, bad_request
 
 SPAM = discord.AutoModRuleTriggerType.spam
 MENTIONS = discord.AutoModRuleTriggerType.mention_spam
@@ -220,3 +220,32 @@ async def test_keywords_fenster_speichert_und_aktualisiert(guild):
     await modal.on_submit(inter)
     assert list(rule.trigger.keyword_filter) == ["kekse", "torte"]
     assert rule_lines(inter.edits[-1]["embed"])[2].endswith(t("automod_summary_words", count=2))
+
+
+async def test_keywords_fenster_zu_langes_wort_klare_meldung(guild):
+    rule = guild.add_automod_rule("Wortfilter", KEYWORD, keyword_filter=["alt"])
+    view, _ = await open_overview(guild)
+    modal = KeywordModal(view.lang, guild, rule, view)
+    modal.keywords_input._value = "kurz\n" + "x" * 61
+    inter = interaction(guild)
+    await modal.on_submit(inter)
+    assert list(rule.trigger.keyword_filter) == ["alt"]   # nichts an Discord geschickt
+    assert t("dash_err_am_word_too_long", max=60) in inter.sent[-1]["content"]
+
+    modal.keywords_input._value = "Kurz\nkurz\n" + "x" * 60   # genau 60 geht, Doppelte fallen weg
+    await modal.on_submit(inter)
+    assert list(rule.trigger.keyword_filter) == ["kurz", "x" * 60]
+
+
+async def test_keywords_fenster_discord_lehnt_ab(guild, monkeypatch):
+    rule = guild.add_automod_rule("Wortfilter", KEYWORD, keyword_filter=["alt"])
+    view, _ = await open_overview(guild)
+
+    async def ablehnen(**kwargs):
+        raise bad_request(50035, "Invalid Form Body")
+    monkeypatch.setattr(rule, "edit", ablehnen)
+    modal = KeywordModal(view.lang, guild, rule, view)
+    modal.keywords_input._value = "neu"
+    inter = interaction(guild)
+    await modal.on_submit(inter)
+    assert t("dash_err_discord_rejected") in inter.sent[-1]["content"]

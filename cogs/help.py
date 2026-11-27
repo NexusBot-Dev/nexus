@@ -99,12 +99,8 @@ MODULE_INFO = {
         "emoji": NexusEmojis.Modules.BROADCAST,
         "name_key": "help_mod_stream_alerts",
         "commands": {
-            "alert_add":    "help_cmd_alert_add",
-            "alert_edit":   "help_cmd_alert_edit",
-            "alert_list":   "help_cmd_alert_list",
-            "alert_remove": "help_cmd_alert_remove",
-            "alert_role":   "help_cmd_alert_role",
-            "stream_schedule": "help_cmd_stream_schedule",
+            "stream alerts":   "help_cmd_stream_alerts",
+            "stream schedule": "help_cmd_stream_schedule",
         }
     },
     "Tickets": {
@@ -272,9 +268,9 @@ class Help(commands.Cog):
         settings = await db_settings.get_or_create_guild(interaction.guild_id)
         modules  = settings.get("modules", {})
 
-        # Globale Befehle plus die nur für diesen Server angemeldeten
-        available = {c.name for c in self.bot.tree.get_commands()}
-        available |= {c.name for c in self.bot.tree.get_commands(guild=discord.Object(interaction.guild_id))}
+        # Globale Befehle plus die nur für diesen Server angemeldeten; Unterbefehle als "gruppe befehl"
+        available = {c.qualified_name for c in self.bot.tree.walk_commands()}
+        available |= {c.qualified_name for c in self.bot.tree.walk_commands(guild=discord.Object(interaction.guild_id))}
         view  = HelpView(interaction.user.id, lang, color, modules, available)
         embed = view._overview_embed()
 

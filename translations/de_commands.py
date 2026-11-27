@@ -78,7 +78,7 @@ COMMANDS: dict[str, str] = {
     "cmd_remove_amount_desc":   "Die Menge an EXP, die entfernt werden soll",
     "cmd_level_roles_desc":     "Level-Rollen verwalten",
     "cmd_levelup_channel_desc": "Channel für Level-Up-Nachrichten festlegen",
-    "cmd_xp_channels_desc":     "Channels festlegen, in denen es keine XP gibt",
+    "cmd_xp_channels_desc":     "Channels und Rollen festlegen, die keine XP bekommen",
     "cmd_xp_settings_desc": "XP pro Nachricht und Voice-XP einstellen",
 
     # ─── MEE6 Importer Commands ─────────────────────────────────────────
@@ -93,15 +93,8 @@ COMMANDS: dict[str, str] = {
     "cmd_rr_edit_param_desc":   "Die Reaktionsrollen-Nachricht, die bearbeitet werden soll",
 
     # ─── Stream Alert Commands ───────────────────────────────────────
-    "cmd_alert_add_desc":     "Kanal zum Überwachen hinzufügen",
-    "cmd_alert_remove_desc":  "Kanal aus der Überwachung entfernen",
-    "cmd_alert_list_desc":    "Zeigt alle überwachten Kanäle",
-    "cmd_alert_role_desc":    "Legt eine Rolle fest, die bei Stream-Alerts gepingt wird",
-    "cmd_alert_role_role_desc": "Rolle festlegen — leer lassen, um sie zu entfernen",
-    "cmd_alert_role_platform_desc": "Nur mit Premium: für eine bestimmte Plattform statt für alle setzen",
-    "cmd_alert_platform_desc":      "Plattform auswählen (z.B. Twitch, YouTube)",
-    "cmd_alert_channel_desc":            "In welchem Kanal sollen die Alerts gepostet werden?",
-    "cmd_alert_edit_desc": "Ändert Channel oder Nachricht eines überwachten Kanals",
+    "cmd_stream_desc": "Stream Alerts und Stream-Plan",
+    "cmd_stream_alerts_desc": "Stream Alerts verwalten: Streamer, Kanäle, Ping-Rolle",
     "cmd_stream_schedule_desc": "Legt Termine aus dem Twitch-Streamplan als Server-Events an",
 
     # ─── Announcement Commands ───────────────────────────────────────

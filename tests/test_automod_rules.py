@@ -5,7 +5,7 @@ import discord
 from cogs.utils import toggle_module
 from dashboard import registry
 from tests.conftest import query, t
-from tests.fakes import FakeGuild
+from tests.fakes import FakeGuild, bad_request
 from translations import TRANSLATIONS
 
 SPAM = discord.AutoModRuleTriggerType.spam
@@ -111,3 +111,26 @@ async def test_modul_aus_klappt_auch_ohne_recht_auf_die_regeln(dash):
     data = await dash.ok("modules", "toggle", {"changes": {"automod": False}}, guild=guild, user=guild.owner)
     assert data["modules"]["automod"] is False
     assert rule.enabled is True
+
+
+# ── Wortfilter aus dem Dashboard: Discords Grenzen vorab prüfen ─────────────────────────────────
+
+async def test_wortfilter_grenzen_vorab_geprueft(dash, guild):
+    await dash.ok("automod", "set-keywords", {"keywords": ["alt"]})
+    [rule] = guild.automod_rules
+    assert await dash.error("automod", "set-keywords", {"keywords": ["x" * 61]}) == t("dash_err_am_word_too_long", max=60)
+    assert await dash.error("automod", "set-keywords", {"keywords": [f"w{i}" for i in range(1001)]}) == t("dash_err_am_too_many_words", max=1000)
+    await dash.error("automod", "set-keywords", {"keywords": "kein liste"})
+    assert list(rule.trigger.keyword_filter) == ["alt"]
+    data = await dash.ok("automod", "set-keywords", {"keywords": [" Kekse ", "kekse", "x" * 60]})
+    assert data["keywords"] == list(rule.trigger.keyword_filter) == ["kekse", "x" * 60]
+
+
+async def test_wortfilter_discord_lehnt_ab(dash, guild, monkeypatch):
+    await dash.ok("automod", "set-keywords", {"keywords": ["alt"]})
+    [rule] = guild.automod_rules
+
+    async def ablehnen(**kwargs):
+        raise bad_request(50035, "Invalid Form Body")
+    monkeypatch.setattr(rule, "edit", ablehnen)
+    assert await dash.error("automod", "set-keywords", {"keywords": ["neu"]}) == t("dash_err_discord_rejected")

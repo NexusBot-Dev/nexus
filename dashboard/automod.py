@@ -1,3 +1,5 @@
+import logging
+
 import discord
 from .registry import register_action, DashCtx, DashboardError, InvalidRequest
 from database import db_automod, db_honeypot
@@ -5,6 +7,8 @@ from cogs.utils import get_lang
 from systems import automod_escalation, automod_links, automod_rules, shield_whitelist
 from systems import honeypot as hp_system
 from systems.hierarchy import issue_text
+
+log = logging.getLogger(__name__)
 
 async def _rule_data(guild, kind: str, rule) -> dict:
     content = await automod_links.read_content(guild, rule) if kind == "links" else automod_rules.read_content(kind, rule)
@@ -25,13 +29,13 @@ async def status(ctx: DashCtx) -> dict:
     keywords_rule = active_rules.get("keywords")
     return {
         # Einstellungen je Regel (None: Regel noch nicht angelegt) und die Grenzen von Discord fürs Formular
-        # Testphase AutoMod 2.0: False → nur Anti-Spam, Mention-Spam, Wortfilter mit Schalter und Wortliste
+        # AutoMod 2.0 nicht freigegeben (RELEASED): False → nur Anti-Spam, Mention-Spam, Wortfilter mit Schalter und Wortliste
         "v2": automod_rules.v2_available(guild_id),
         "rules": {kind: await _rule_data(guild, kind, rule) if (rule := active_rules.get(kind)) else None
                   for kind in automod_rules.RULE_KINDS},
         # Fremde Regeln, die einen Platz belegen, den Discord nur einmal vergibt — Nexus kann sie übernehmen
         "foreign_rules": {kind: rule.name for kind, rule in overview.foreign.items()},
-        # Eskalation (Testphase wie AutoMod 2.0): Stufen, Grenze Free/Premium und Auswahlwerte fürs Formular
+        # Eskalation (Freigabe wie AutoMod 2.0): Stufen, Grenze Free/Premium und Auswahlwerte fürs Formular
         "escalation": await automod_escalation.read(guild) if automod_rules.v2_available(guild_id) else None,
         "presets": list(automod_rules.PRESETS),
         "rule_limits": {
@@ -92,25 +96,31 @@ async def toggle_rule(ctx: DashCtx) -> dict:
 @register_action("automod", "set-keywords")
 async def set_keywords(ctx: DashCtx) -> dict:
     guild, guild_id, payload = ctx.guild, ctx.guild_id, ctx.payload
-    keywords = payload.get("keywords")
-    if not isinstance(keywords, list):
-        raise InvalidRequest("keywords muss eine Liste sein")
-    keywords = [str(k).strip().lower() for k in keywords if str(k).strip()][:1000]
+    try:
+        keywords = automod_rules.clean_words(payload.get("keywords"), "keywords", automod_rules.MAX_WORDS)
+    except automod_rules.SettingsError as e:
+        raise _settings_error(e) from None
 
     lang = await get_lang(guild_id)
     rule = (await automod_rules.get_nexus_rules(guild, lang)).get("keywords")
 
-    if rule:
-        await rule.edit(
-            trigger=discord.AutoModTrigger(type=discord.AutoModRuleTriggerType.keyword, keyword_filter=keywords),
-            reason="Nexus Dashboard — Keywords aktualisiert",
-        )
-        enabled = rule.enabled
-    else:
-        await automod_rules.create_rule(
-            guild, "keywords", lang, reason="Nexus Dashboard — Keywords erstellt", keywords=keywords,
-        )
-        enabled = True   # neu angelegte Regel ist sofort aktiv
+    try:
+        if rule:
+            await rule.edit(
+                trigger=discord.AutoModTrigger(type=discord.AutoModRuleTriggerType.keyword, keyword_filter=keywords),
+                reason="Nexus Dashboard — Keywords aktualisiert",
+            )
+            enabled = rule.enabled
+        else:
+            await automod_rules.create_rule(
+                guild, "keywords", lang, reason="Nexus Dashboard — Keywords erstellt", keywords=keywords,
+            )
+            enabled = True   # neu angelegte Regel ist sofort aktiv
+    except discord.Forbidden:
+        raise
+    except discord.HTTPException:   # Discord lehnt aus einem Grund ab, den wir nicht vorab prüfen
+        log.warning("Dashboard: Keywords auf %s von Discord abgelehnt.", guild_id, exc_info=True)
+        raise DashboardError("dash_err_discord_rejected") from None
 
     return {"keywords": keywords, "enabled": enabled}
 

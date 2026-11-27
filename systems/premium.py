@@ -2,8 +2,7 @@ import logging
 import discord
 import database.database as db
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+from datetime import datetime, timedelta, UTC
 from cachetools import TTLCache
 
 log = logging.getLogger(__name__)
@@ -11,27 +10,27 @@ log = logging.getLogger(__name__)
 _premium_cache = TTLCache[int, bool](maxsize=10_000, ttl=300)
 
 EARLY_BIRD_DAYS = 90
-EARLY_BIRD_END = datetime(2026, 11, 30, 22, 59, tzinfo=timezone.utc)
+EARLY_BIRD_END = datetime(2026, 11, 30, 22, 59, tzinfo=UTC)
 
 @dataclass(frozen=True)
 class GrantResult:
     applied: bool                  # False = bestehendes Premium war mindestens gleich lang, nichts geändert
-    expires_at: Optional[datetime]  # Ablauf nach dem Aufruf (None = unbegrenzt)
+    expires_at: datetime | None  # Ablauf nach dem Aufruf (None = unbegrenzt)
     source: str                    # Quelle des Premiums nach dem Aufruf
 
 @dataclass(frozen=True)
 class PremiumInfo:
     active: bool
-    expires_at: Optional[datetime]  # None = unbegrenzt
+    expires_at: datetime | None  # None = unbegrenzt
     source: str
 
-def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+def _as_utc(dt: datetime | None) -> datetime | None:
     """DB liefert naive Datetimes (UTC) — für Vergleiche timezone-aware machen."""
     if dt is not None and dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
+        return dt.replace(tzinfo=UTC)
     return dt
 
-def _existing_wins(existing_expires: Optional[datetime], new_expires: Optional[datetime], now: datetime) -> bool:
+def _existing_wins(existing_expires: datetime | None, new_expires: datetime | None, now: datetime) -> bool:
     """True, wenn ein BESTEHENDES, noch aktives Premium mindestens so lange läuft wie das neue.
     None = unbegrenzt. Abgelaufenes Premium wird nie geschützt."""
     if existing_expires is None:
@@ -69,13 +68,13 @@ async def is_premium(guild_id: int) -> bool:
                 expires_at = row[0]
                 # Sicherstellen, dass expires_at timezone-aware in UTC verglichen wird
                 if expires_at.tzinfo is None:
-                    expires_at = expires_at.replace(tzinfo=timezone.utc)
-                res = expires_at > datetime.now(timezone.utc)
+                    expires_at = expires_at.replace(tzinfo=UTC)
+                res = expires_at > datetime.now(UTC)
 
             _premium_cache[guild_id] = res
             return res
 
-async def get_premium_info(guild_id: int) -> Optional[PremiumInfo]:
+async def get_premium_info(guild_id: int) -> PremiumInfo | None:
     """Liefert Quelle und Ablauf des Premiums (für Support/Dashboard). None = nie Premium gehabt."""
     async with db.pool.acquire() as conn:
         async with conn.cursor() as cur:
@@ -84,7 +83,7 @@ async def get_premium_info(guild_id: int) -> Optional[PremiumInfo]:
     if row is None:
         return None
     expires_at = _as_utc(row[0])
-    active = expires_at is None or expires_at > datetime.now(timezone.utc)
+    active = expires_at is None or expires_at > datetime.now(UTC)
     return PremiumInfo(active=active, expires_at=expires_at, source=row[1])
 
 async def set_premium_from_discord(
@@ -92,11 +91,11 @@ async def set_premium_from_discord(
     guild_id: int,
     entitlement: discord.Entitlement,
     reason: str = "Discord Store Kauf",
-) -> Optional[datetime]:
+) -> datetime | None:
     """Trägt ein Discord-Abo aus dem Entitlement in die DB ein.
     Ein bezahltes Abo gewinnt immer: es überschreibt ein laufendes Gift/Manual-Premium
     (ends_at = None bei laufenden Abos = unbegrenzt bis zur Beendigung)."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires_at = entitlement.ends_at
 
     async with db.pool.acquire() as conn:
@@ -122,7 +121,7 @@ async def set_premium_from_discord(
 async def grant_premium_until(
     bot, guild_id, expires_at, source, reason, stack: bool = False,
 ) -> GrantResult:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     async with db.pool.acquire() as conn:
         await conn.begin()
         try:
@@ -168,9 +167,9 @@ async def grant_premium_until(
     bot.dispatch("premium_update", guild_id, expires_at, reason)
     return GrantResult(applied=True, expires_at=expires_at, source=source)
 
-async def grant_early_bird_premium(bot: discord.Client, guild_id: int) -> Optional[GrantResult]:
+async def grant_early_bird_premium(bot: discord.Client, guild_id: int) -> GrantResult | None:
     """Early-Bird-Gift beim Beitritt. Nach EARLY_BIRD_END wird nichts mehr vergeben (None)."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if now >= EARLY_BIRD_END:
         return None
     return await grant_premium_until(
@@ -183,7 +182,7 @@ async def grant_early_bird_premium(bot: discord.Client, guild_id: int) -> Option
 async def remove_premium(bot: discord.Client, guild_id: int, reason: str = "Abo abgelaufen") -> None:
     """Beendet Discord-Abo-Premium, indem expires_at auf 'jetzt' gesetzt wird.
     Betrifft NUR source='discord' — Gift/Manual laufen über ihr eigenes expires_at."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     async with db.pool.acquire() as conn:
         async with conn.cursor() as cur:
@@ -200,7 +199,7 @@ async def remove_premium(bot: discord.Client, guild_id: int, reason: str = "Abo 
         log.info("remove_premium für Guild %s ohne Wirkung (kein Discord-Premium vorhanden). Grund: %s", guild_id, reason)
 
 async def set_discord_period_end(bot, guild_id, expires_at, reason) -> bool:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     async with db.pool.acquire() as conn:
         await conn.begin()
         try:

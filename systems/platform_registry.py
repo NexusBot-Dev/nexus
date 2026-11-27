@@ -1,13 +1,13 @@
 from dataclasses import dataclass
-from typing import Callable, Awaitable, Optional
+from collections.abc import Callable, Awaitable
 
 @dataclass
 class PlatformHandler:
-    normalize_input: Callable[[str], Optional[str]]
-    resolve_user: Callable[[str], Awaitable[Optional[dict]]]
-    create_subscriptions: Optional[Callable[[str], Awaitable[dict]]] = None
-    delete_subscriptions: Optional[Callable[[dict], Awaitable[None]]] = None
-    on_channel_created: Optional[Callable[[int, dict], Awaitable[None]]] = None
+    normalize_input: Callable[[str], str | None]
+    resolve_user: Callable[[str], Awaitable[dict | None]]
+    create_subscriptions: Callable[[str], Awaitable[dict]] | None = None
+    delete_subscriptions: Callable[[dict], Awaitable[None]] | None = None
+    on_channel_created: Callable[[int, dict], Awaitable[None]] | None = None
 
 PLATFORM_HANDLERS: dict[str, PlatformHandler] = {}
 

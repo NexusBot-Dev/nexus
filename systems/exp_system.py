@@ -15,6 +15,10 @@ def xp_range_error(xp_min, xp_max, max_xp: int) -> str | None:
         return "min_gt_max"
     return None
 
+def has_excluded_role(member, excluded_roles: frozenset[int]) -> bool:
+    """Hat das Mitglied eine Rolle, mit der es keine XP bekommt? (Chat und Voice)"""
+    return bool(excluded_roles) and any(role.id in excluded_roles for role in getattr(member, "roles", ()))
+
 def xp_for_level(level: int) -> int:
     """
     Berechnet die kumulierten Gesamt-XP, die man braucht, um dieses Level zu erreichen.

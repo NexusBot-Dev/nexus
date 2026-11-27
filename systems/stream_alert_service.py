@@ -93,12 +93,41 @@ async def remove_alert(guild_id: int, monitored: dict) -> None:
         if await db_stream_alerts.is_channel_still_referenced(monitored["id"]):
             return
 
-        handler = PLATFORM_HANDLERS.get(monitored["platform"])
-        if handler and handler.delete_subscriptions:
-            try:
-                await handler.delete_subscriptions(monitored)
-            except Exception:
-                log.exception("Subscription-Löschung für %s fehlgeschlagen — DB-Eintrag wird trotzdem entfernt.",
-                              monitored["streamer_name"])
-        await db_stream_alerts.delete_monitored_channel(monitored["id"])
+        await _delete_channel(monitored)
         log.info("Letzter Server hat %s entfernt — Abos und Kanal-Eintrag bereinigt.", monitored["streamer_name"])
+
+
+async def prune_orphaned_channels() -> int:
+    """Löscht Streamer, die kein Server mehr abonniert hat — samt Webhook-Abo bei der Plattform.
+    Solche Einträge entstehen, wenn die DSGVO-Löschung (delete_guild_data) die Abos eines Servers
+    direkt aus der Tabelle entfernt. Gibt die Zahl der gelöschten Streamer zurück."""
+    pruned = 0
+    for row in await db_stream_alerts.get_unreferenced_channels():
+        try:
+            # Gleiche Sperre wie add_alert: Abonniert ein Server den Streamer gerade neu, bleibt er
+            async with streamer_lock(row["platform"], row["platform_channel_id"]):
+                if await db_stream_alerts.is_channel_still_referenced(row["id"]):
+                    continue
+                monitored = await db_stream_alerts.get_monitored_channel_by_id(row["id"])
+                if monitored is None:
+                    continue
+                await _delete_channel(monitored)
+                pruned += 1
+        except Exception:
+            log.exception("Verwaisten Streamer %s (%s) konnte ich nicht löschen.", row["streamer_name"], row["platform"])
+    if pruned:
+        log.info("%s verwaiste(n) Streamer gelöscht (kein Server hatte sie mehr abonniert).", pruned)
+    return pruned
+
+
+async def _delete_channel(monitored: dict) -> None:
+    """Webhook-Abo bei der Plattform und den Streamer-Eintrag löschen. Nur unter streamer_lock aufrufen,
+    nachdem geprüft wurde, dass kein Server ihn mehr abonniert hat."""
+    handler = PLATFORM_HANDLERS.get(monitored["platform"])
+    if handler and handler.delete_subscriptions:
+        try:
+            await handler.delete_subscriptions(monitored)
+        except Exception:
+            log.exception("Subscription-Löschung für %s fehlgeschlagen — DB-Eintrag wird trotzdem entfernt.",
+                          monitored["streamer_name"])
+    await db_stream_alerts.delete_monitored_channel(monitored["id"])

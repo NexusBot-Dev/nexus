@@ -164,7 +164,7 @@ def _clear_caches():
 
 @pytest.fixture(autouse=True)
 def automod_v2_released(monkeypatch):
-    """Die AutoMod-Tests prüfen die Funktionen selbst — die Sperre der Testphase prüft test_automod_v2_gate.py."""
+    """Die AutoMod-Tests prüfen die Funktionen selbst — die Sperre (Notbremse, RELEASED = False) prüft test_automod_v2_gate.py."""
     from systems import automod_rules
     monkeypatch.setattr(automod_rules, "RELEASED", True)
 

@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from .registry import register_action, get_bot, DashCtx, DashboardError, InvalidRequest
 from database import db_settings
 from systems.hierarchy import check_bot_hierarchy
@@ -74,7 +74,7 @@ async def leave_guild(ctx: DashCtx) -> dict:
     await guild.leave()
     # Selbst setzen statt auf on_guild_remove zu warten: Das Dashboard lädt direkt danach die
     # Serverliste, und die zeigt nur Server ohne left_at als "Nexus ist drauf"
-    await db_settings.update_guild(guild.id, left_at=datetime.now(timezone.utc))
+    await db_settings.update_guild(guild.id, left_at=datetime.now(UTC))
 
     deleted = False
     if delete_now:

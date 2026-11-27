@@ -19,7 +19,7 @@ import re
 import aiohttp
 import discord
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from cogs.utils import get_lang
 from config import DEV_GUILD_ID
 from database import db_limits, db_settings, db_stream_alerts, db_stream_schedule
@@ -155,7 +155,7 @@ def plan_events(schedule: dict, *, streamer: str, lang: dict, now: datetime, day
 
 def _as_utc(value: datetime) -> datetime:
     """Aus der Datenbank kommen Zeiten ohne Zeitzone — gespeichert ist UTC."""
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
 async def _get_event(guild: discord.Guild, event_id: int) -> discord.ScheduledEvent | None:
@@ -318,12 +318,12 @@ async def sync_channel(guild: discord.Guild, monitored_channel_id: int, broadcas
 
 async def sync_all(bot, *, now: datetime | None = None) -> None:
     """Ein Durchlauf für alle Server. Fehler bleiben auf den jeweiligen Server bzw. Kanal begrenzt."""
-    await _sync(bot, None, now or datetime.now(timezone.utc))
+    await _sync(bot, None, now or datetime.now(UTC))
 
 
 async def sync_guild(bot, guild_id: int, *, now: datetime | None = None) -> None:
     """Sofort abgleichen, z. B. direkt nach dem Ein- oder Ausschalten — nicht erst beim nächsten stündlichen Lauf."""
-    await _sync(bot, guild_id, now or datetime.now(timezone.utc))
+    await _sync(bot, guild_id, now or datetime.now(UTC))
 
 
 async def _sync(bot, only_guild_id: int | None, now: datetime) -> None:
@@ -454,7 +454,7 @@ async def _twitch_subscriptions(guild_id: int) -> list[dict]:
 
 
 async def get_overview(guild: discord.Guild, *, now: datetime | None = None) -> ScheduleOverview:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     premium = await is_premium(guild.id)
     limit = await db_limits.get_limit(guild.id, LIMIT_STREAMERS, premium)
     syncs = {row["monitored_channel_id"]: row for row in await db_stream_schedule.get_syncs_for_guild(guild.id)}

@@ -1,6 +1,6 @@
 import asyncio
 import discord
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from zoneinfo import ZoneInfo
 from cogs.giveaways import MAX_WINNERS, post_giveaway
 from cogs.utils import get_lang
@@ -13,7 +13,7 @@ HISTORY_LIMIT = 20
 
 def _iso_utc(dt: datetime) -> str:
     """Naive UTC-Datetime aus der DB -> ISO-String mit 'Z'."""
-    return dt.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z")
 
 def _serialize(guild: discord.Guild, g: dict) -> dict:
     channel = guild.get_channel(g["channel_id"])
@@ -81,7 +81,7 @@ async def create_giveaway(ctx: DashCtx) -> dict:
         raise DashboardError("dash_err_gw_invalid_date") from None
     if end_local <= datetime.now(tz):
         raise DashboardError("dash_err_gw_end_in_past")
-    end_utc = end_local.astimezone(timezone.utc).replace(tzinfo=None)
+    end_utc = end_local.astimezone(UTC).replace(tzinfo=None)
 
     # Host ist der eingeloggte Dashboard-User (von der Auth-Middleware geprüft)
     host_id = ctx.actor.id

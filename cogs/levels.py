@@ -1,12 +1,11 @@
 import logging
 import discord
 import random
-from typing import Optional, Union
 from discord import app_commands
 from discord.ext import commands, tasks
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from database import db_settings, db_levels, db_activity
-from systems.exp_system import XP_COOLDOWN, CHAT_XP_MAX, xp_range_error
+from systems.exp_system import XP_COOLDOWN, CHAT_XP_MAX, has_excluded_role, xp_range_error
 from cogs.utils import post_logging, get_lang, module_required
 from config import NEXUS_FOOTER
 from emojis import NexusEmojis
@@ -35,7 +34,7 @@ class Levels(commands.Cog):
         self,
         guild: discord.Guild,
         member: discord.Member,
-        channel: Optional[Union[discord.TextChannel, discord.Thread, discord.VoiceChannel]],
+        channel: discord.TextChannel | discord.Thread | discord.VoiceChannel | None,
         result: dict,
         lang: dict,
     ):
@@ -133,9 +132,11 @@ class Levels(commands.Cog):
             excluded = await db_levels.get_excluded_channels(message.guild.id)
             if excluded and self._is_excluded(message.channel, excluded):
                 return
+            if has_excluded_role(message.author, await db_levels.get_excluded_roles(message.guild.id)):
+                return
 
             key = (message.guild.id, message.author.id)
-            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            now = datetime.now(UTC).replace(tzinfo=None)
 
             # Cooldown prüfen
             last = _xp_cooldown.get(key)
@@ -208,12 +209,14 @@ class Levels(commands.Cog):
             return
 
         excluded = await db_levels.get_excluded_channels(guild.id)
+        excluded_roles = await db_levels.get_excluded_roles(guild.id)
         afk_channel_id = guild.afk_channel.id if guild.afk_channel else None
         cap = voice_xp.MAX_XP_PER_MINUTE   # auch für Werte, die vor Einführung des Höchstwerts gespeichert wurden
         low, high = sorted((min(settings["voice_xp_min"], cap), min(settings["voice_xp_max"], cap)))
         lang = None
         for channel in channels:
-            for member in voice_xp.eligible_members(channel, afk_channel_id=afk_channel_id, excluded=excluded):
+            for member in voice_xp.eligible_members(channel, afk_channel_id=afk_channel_id, excluded=excluded,
+                                                     excluded_roles=excluded_roles):
                 result = await db_levels.add_xp(guild.id, member.id, random.randint(low, high))
                 if result and result["new_level"] > result["old_level"]:
                     lang = lang or await get_lang(guild.id)
@@ -485,7 +488,11 @@ class Levels(commands.Cog):
         valid = sorted(cid for cid in excluded if interaction.guild.get_channel(cid))
         if len(valid) != len(excluded):   # gelöschte Channels aufräumen
             await db_levels.set_excluded_channels(interaction.guild_id, valid)
-        view = LevelExcludeView(lang, valid)
+        excluded_roles = await db_levels.get_excluded_roles(interaction.guild_id)
+        valid_roles = sorted(rid for rid in excluded_roles if interaction.guild.get_role(rid))
+        if len(valid_roles) != len(excluded_roles):   # gelöschte Rollen aufräumen
+            await db_levels.set_excluded_roles(interaction.guild_id, valid_roles)
+        view = LevelExcludeView(lang, valid, valid_roles)
         await interaction.followup.send(
             embed=await _exclude_embed(interaction.guild, lang), view=view, ephemeral=True,
         )
@@ -704,19 +711,27 @@ class LevelUpChannelView(NexusView):
 
 async def _exclude_embed(guild: discord.Guild, lang: dict) -> discord.Embed:
     excluded = await db_levels.get_excluded_channels(guild.id)
+    excluded_roles = await db_levels.get_excluded_roles(guild.id)
+    none = lang.get("xpx_none", "None")
     embed = discord.Embed(
-        title=lang.get("xpx_title", "🚫 Channels without XP"),
+        title=lang.get("xpx_title", "🚫 No XP"),
+        description=lang.get(
+            "xpx_desc",
+            "No XP is earned in these channels, and members with one of these roles earn no XP anywhere. "
+            "A category covers all channels and threads inside it.",
+        ),
         color=await db_settings.get_color(guild.id),
     )
-    if excluded:
-        embed.description = lang.get(
-            "xpx_desc_set",
-            "No XP is earned in these channels. A category covers all channels and threads inside it:\n{channels}",
-        ).format(channels="\n".join(f"<#{cid}>" for cid in sorted(excluded)))
-    else:
-        embed.description = lang.get(
-            "xpx_desc_none", "XP is earned everywhere. Select channels or categories below to exclude them.",
-        )
+    embed.add_field(
+        name=lang.get("xpx_field_channels", "📁 Channels"),
+        value="\n".join(f"<#{cid}>" for cid in sorted(excluded)) or none,
+        inline=False,
+    )
+    embed.add_field(
+        name=lang.get("xpx_field_roles", "🎭 Roles"),
+        value="\n".join(f"<@&{rid}>" for rid in sorted(excluded_roles)) or none,
+        inline=False,
+    )
     embed.set_footer(text=NEXUS_FOOTER)
     return embed
 
@@ -725,11 +740,17 @@ def _channel_defaults(ids: list[int]) -> list[discord.SelectDefaultValue]:
     return [discord.SelectDefaultValue(id=cid, type=discord.SelectDefaultValueType.channel) for cid in ids]
 
 
+def _role_defaults(ids: list[int]) -> list[discord.SelectDefaultValue]:
+    return [discord.SelectDefaultValue(id=rid, type=discord.SelectDefaultValueType.role) for rid in ids]
+
+
 class LevelExcludeView(NexusView):
-    def __init__(self, lang: dict, current_ids: list[int]):
+    def __init__(self, lang: dict, current_ids: list[int], current_role_ids: list[int]):
         super().__init__(lang, timeout=180)
         self.select_channels.placeholder = lang.get("xpx_select_placeholder", "📋 Select channels or categories...")
         self.select_channels.default_values = _channel_defaults(current_ids)
+        self.select_roles.placeholder = lang.get("xpx_select_roles_placeholder", "🎭 Select roles...")
+        self.select_roles.default_values = _role_defaults(current_role_ids)
 
     @discord.ui.select(
         cls=discord.ui.ChannelSelect,
@@ -744,6 +765,18 @@ class LevelExcludeView(NexusView):
         ids = sorted({c.id for c in select.values})
         await db_levels.set_excluded_channels(interaction.guild_id, ids)
         select.default_values = _channel_defaults(ids)
+        await interaction.edit_original_response(
+            embed=await _exclude_embed(interaction.guild, self.lang), view=self,
+        )
+
+    @discord.ui.select(cls=discord.ui.RoleSelect, min_values=0, max_values=25, row=1)
+    async def select_roles(self, interaction: discord.Interaction, select: discord.ui.RoleSelect):
+        await interaction.response.defer()
+        # @everyone würde XP für alle abschalten (dafür gibt es den Modul-Schalter); Rollen von Integrationen
+        # (Booster, Bots) zeigt das Dashboard nicht an — also hier auch nicht übernehmen
+        ids = sorted({r.id for r in select.values if not r.is_default() and not r.managed})
+        await db_levels.set_excluded_roles(interaction.guild_id, ids)
+        select.default_values = _role_defaults(ids)
         await interaction.edit_original_response(
             embed=await _exclude_embed(interaction.guild, self.lang), view=self,
         )

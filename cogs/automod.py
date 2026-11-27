@@ -23,12 +23,12 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class _State:
-    kinds: tuple[str, ...]          # Testphase: nur die drei bisherigen Regeln
+    kinds: tuple[str, ...]          # ohne Freigabe (RELEASED): nur die drei bisherigen Regeln
     rules: dict                     # Nexus-Regeln nach Art
     foreign: dict                   # fremde Regeln auf Einzelplätzen
     shield_enabled: bool
     whitelist: db_automod.ShieldWhitelist
-    escalation: dict | None         # None: Testphase
+    escalation: dict | None         # None: nicht freigegeben (RELEASED)
     honeypot_channel_id: int | None
     honeypot_stats: dict
     link_settings: dict | None      # nur mit Link-Filter
@@ -297,13 +297,10 @@ class KeywordModal(NexusModal):
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
 
-        keywords = [
-            k.strip().lower()
-            for k in self.keywords_input.value.split("\n")
-            if k.strip()
-        ]
-
         try:
+            keywords = automod_rules.clean_words(
+                self.keywords_input.value.split("\n"), "keywords", automod_rules.MAX_WORDS,
+            )
             if self.rule:
                 await self.rule.edit(
                     trigger=discord.AutoModTrigger(
@@ -321,9 +318,17 @@ class KeywordModal(NexusModal):
                 ephemeral=True,
             )
 
+        except automod_rules.SettingsError as e:   # z. B. ein Wort länger als 60 Zeichen
+            await interaction.followup.send(error_msg(self.lang.get(e.key, e.key).format(**e.params)), ephemeral=True)
         except discord.Forbidden:
             await interaction.followup.send(
                 error_msg(self.lang.get("automod_no_permission", "I don't have permission to manage AutoMod.")),
+                ephemeral=True,
+            )
+        except discord.HTTPException:   # Discord lehnt aus einem Grund ab, den wir nicht vorab prüfen
+            log.warning("AutoMod: Keywords auf %s von Discord abgelehnt.", self.guild.id, exc_info=True)
+            await interaction.followup.send(
+                error_msg(self.lang.get("dash_err_discord_rejected", "Discord rejected the request — please try again later.")),
                 ephemeral=True,
             )
 

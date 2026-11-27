@@ -24,10 +24,10 @@ log = logging.getLogger(__name__)
 
 RULE_KINDS = ("spam", "mentions", "keywords", "presets", "names", "links")
 
-# Testphase AutoMod 2.0: Solange RELEASED aus ist, gibt es die neuen Regeln, die Einstellungen je Regel und
-# das Übernehmen fremder Regeln nur auf dem Dev-Server. Anderswo bleibt es bei Anti-Spam, Mention-Spam und
-# Wortfilter mit Schalter und Wortliste. Freigabe für alle: True setzen und den Bot neu starten.
-RELEASED = False
+# AutoMod 2.0 ist freigegeben. Auf False gesetzt (Notbremse, Bot neu starten) gibt es die neuen Regeln, die
+# Einstellungen je Regel, das Übernehmen fremder Regeln und die Eskalation nur noch auf dem Dev-Server –
+# anderswo bleibt es dann bei Anti-Spam, Mention-Spam und Wortfilter mit Schalter und Wortliste.
+RELEASED = True
 V2_KINDS = frozenset({"presets", "names", "links"})
 
 
@@ -36,7 +36,7 @@ def v2_available(guild_id: int) -> bool:
 
 
 def require_v2(guild_id: int) -> None:
-    """Sperre der Testphase — im Bot, nicht nur in der Oberfläche. Wirft SettingsError."""
+    """Sperre ohne Freigabe (RELEASED) — im Bot, nicht nur in der Oberfläche. Wirft SettingsError."""
     if not v2_available(guild_id):
         raise SettingsError("dash_err_am_v2_unavailable")
 
@@ -275,7 +275,7 @@ async def adopt_rule(guild: discord.Guild, kind: str, lang: dict, *, reason: str
 
 async def enable_rule(guild: discord.Guild, kind: str, lang: dict, *, reason: str) -> discord.AutoModRule:
     """Schaltet die Nexus-Regel ein oder legt sie an. ForeignRuleError, wenn der Platz fremd belegt ist.
-    Ausschalten geht immer (auch in der Testphase), einschalten neuer Regelarten nur mit require_v2."""
+    Ausschalten geht immer (auch ohne Freigabe), einschalten neuer Regelarten nur mit require_v2."""
     if kind in V2_KINDS:
         require_v2(guild.id)
     rule = (await get_nexus_rules(guild, lang)).get(kind)
@@ -467,8 +467,9 @@ def read_content(kind: str, rule: discord.AutoModRule) -> dict:
     return {}
 
 
-def _words(raw, field: str, max_items: int) -> list[str]:
-    """Wörter wie Discord sie vergleicht: klein, ohne Leerraum außen, ohne Doppelte (Reihenfolge bleibt)."""
+def clean_words(raw, field: str, max_items: int) -> list[str]:
+    """Wörter wie Discord sie vergleicht: klein, ohne Leerraum außen, ohne Doppelte (Reihenfolge bleibt).
+    Prüft Discords Grenzen (Anzahl, höchstens MAX_WORD_LENGTH Zeichen) vorab: sonst lehnt Discord mit 400 ab."""
     if not isinstance(raw, list) or not all(isinstance(w, str) for w in raw):
         raise SettingsError(f"{field} muss eine Liste von Texten sein", invalid=True)
     words = list(dict.fromkeys(w.strip().lower() for w in raw if w.strip()))
@@ -495,7 +496,7 @@ async def update_content(
         if presets is not _UNSET or allow_list is not _UNSET or keywords is _UNSET:
             raise SettingsError("Namensfilter: nur keywords", invalid=True)
         new_trigger = discord.AutoModTrigger(
-            type=_TRIGGER_TYPES[kind], keyword_filter=_words(keywords, "keywords", MAX_WORDS),
+            type=_TRIGGER_TYPES[kind], keyword_filter=clean_words(keywords, "keywords", MAX_WORDS),
             regex_patterns=list(trigger.regex_patterns), allow_list=list(trigger.allow_list),
         )
     elif kind == "presets":
@@ -508,7 +509,7 @@ async def update_content(
             if not presets:
                 raise SettingsError("dash_err_am_presets_empty")   # Discord verlangt mindestens eine Liste
             flags = {p: p in presets for p in PRESETS}
-        allowed = list(trigger.allow_list) if allow_list is _UNSET else _words(allow_list, "allow_list", MAX_ALLOW_LIST)
+        allowed = list(trigger.allow_list) if allow_list is _UNSET else clean_words(allow_list, "allow_list", MAX_ALLOW_LIST)
         new_trigger = discord.AutoModTrigger(
             type=_TRIGGER_TYPES[kind], presets=discord.AutoModPresets(**flags), allow_list=allowed,
         )

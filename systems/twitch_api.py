@@ -1,5 +1,5 @@
 import time
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import logging
 import aiohttp
 import re
@@ -191,7 +191,7 @@ async def get_schedule(broadcaster_id: str, start_time: datetime, until: datetim
 
 def parse_time(value: str) -> datetime:
     """RFC3339 von Twitch ("2026-11-10T18:00:00Z") → datetime in UTC."""
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
 
 _box_art_urls: dict[str, str | None] = {}   # je Kategorie — ändert sich praktisch nie
 

@@ -1,7 +1,7 @@
 import logging
 import discord
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from discord import app_commands
 from discord.ext import commands, tasks
 from database import db_settings, db_giveaways
@@ -117,7 +117,7 @@ class GiveawayJoinView(NexusView):
             )
             return
 
-        if giveaway["status"] != "running" or giveaway["end_time"] <= datetime.now(timezone.utc).replace(tzinfo=None):
+        if giveaway["status"] != "running" or giveaway["end_time"] <= datetime.now(UTC).replace(tzinfo=None):
             await interaction.followup.send(
                 lang.get("giveaway_ended", "The Giveaway has already ended"),
                 ephemeral=True,
@@ -158,7 +158,7 @@ async def post_giveaway(
         description=description or None,
         color=await db_settings.get_color(guild_id),
     )
-    end_ts = int(end_utc.replace(tzinfo=timezone.utc).timestamp())
+    end_ts = int(end_utc.replace(tzinfo=UTC).timestamp())
     embed.add_field(name=lang.get("giveaways_winners", "Winners"), value=str(winners_count))
     embed.add_field(name=lang.get("giveaways_end_date", "End Date"), value=f"<t:{end_ts}:R>")
     embed.set_footer(text=NEXUS_FOOTER)
@@ -243,7 +243,7 @@ class AddGiveawayModal(NexusModal):
                 ephemeral=True,
             )
             return
-        scheduled_utc = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=seconds)
+        scheduled_utc = datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=seconds)
 
         # 2. Gewinneranzahl prüfen
         try:
@@ -325,7 +325,7 @@ class Giveaways(commands.Cog):
         for giveaway in ended:
             try:
                 done = await self._finish_giveaway(giveaway, status="ended")
-                if not done and giveaway["end_time"] < datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24):
+                if not done and giveaway["end_time"] < datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=24):
                     await db_giveaways.end_giveaway(giveaway["guild_id"], giveaway["message_id"], "cancelled")
             except Exception:
                 log.exception("Fehler beim Beenden von Giveaway %s.", giveaway["id"])
@@ -377,7 +377,7 @@ class Giveaways(commands.Cog):
         mentions = ", ".join(f"<@{entry['user_id']}>" for entry in entries)
 
         embed.color = await db_settings.get_color(guild_id)
-        embed.timestamp = datetime.now(timezone.utc)
+        embed.timestamp = datetime.now(UTC)
         embed.add_field(
             name=lang.get("giveaway_winners_field", "🏆 Winners"),
             value=mentions or lang.get("no_participants", "Nobody entered."),
@@ -440,7 +440,7 @@ class Giveaways(commands.Cog):
                     f"**{entry['prize']}**\n"
                     f"{lang.get('giveaways_participants', 'Participants')}: {count} / "
                     f"{lang.get('giveaways_winners', 'Winners')}: {entry['winners_count']}\n"
-                    f"{lang.get('giveaways_end_date', 'End Date')}: <t:{int(entry['end_time'].replace(tzinfo=timezone.utc).timestamp())}:R>\n\n"
+                    f"{lang.get('giveaways_end_date', 'End Date')}: <t:{int(entry['end_time'].replace(tzinfo=UTC).timestamp())}:R>\n\n"
                 )
             embed.description = text
         return embed

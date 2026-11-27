@@ -10,12 +10,12 @@ bestraft — z. B. 3 Verstöße in 1 Std. → Verwarnung, 5 in 24 Std. → Timeo
 - Free: 1 Stufe, Premium: bis zu 5 (feature_limits „automod_escalation_steps“). Läuft Premium aus, bleiben die
   Stufen gespeichert, aktiv ist nur noch die erste.
 - Strikes werden nach STRIKE_RETENTION_DAYS gelöscht (cogs/automod.py, täglich).
-- Testphase: wie AutoMod 2.0 nur, wo automod_rules.v2_available.
+- Freigabe: wie AutoMod 2.0 nur, wo automod_rules.v2_available (RELEASED oder Dev-Server).
 """
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import discord
 
@@ -123,7 +123,7 @@ async def update(guild: discord.Guild, *, enabled=_UNSET, steps=_UNSET) -> dict:
 # ─── Verstoß verarbeiten ─────────────────────────────────────────────────────
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)   # wie in der DB: UTC ohne Zeitzone
+    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)   # wie in der DB: UTC ohne Zeitzone
 
 
 async def on_violation(guild: discord.Guild, user_id: int, kind: str, lang: dict) -> Result | None:

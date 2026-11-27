@@ -1,7 +1,7 @@
 """Streamplan im Dashboard (dashboard/stream_alerts.py: schedule, schedule-toggle) — dieselbe Logik wie /stream_schedule."""
 import base64
 import io
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import discord
 import pytest
@@ -13,7 +13,7 @@ from tests.conftest import set_premium, t
 from tests.stream_schedule_fakes import cover, follow, segment
 
 SA = "stream_alerts"
-SOON = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)   # der Bot gleicht sofort ab, mit echter Uhrzeit
+SOON = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1)   # der Bot gleicht sofort ab, mit echter Uhrzeit
 
 
 @pytest.fixture(autouse=True)
