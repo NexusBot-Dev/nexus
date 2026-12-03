@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from collections.abc import Callable
 from cogs.utils import get_lang
 from config import NEXUS_COLOR, NEXUS_FOOTER
-from database import db_limits, db_stream_alerts
+from database import db_limits, db_live_streams, db_stream_alerts
 from systems.premium import is_premium
 
 log = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ PLATFORM_LABELS = {"twitch": "Twitch", "kick": "Kick", "youtube": "YouTube"}
 # Ohne diese Rechte im Ziel-Kanal kommt kein Alert an (Nachricht mit Embed und Button)
 ALERT_CHANNEL_PERMS = ("view_channel", "send_messages", "embed_links")
 
-# (lang) -> fertiges Live-Embed der jeweiligen Plattform
+# (lang) -> fertiges Live-Embed (systems/live_embed.build_live_embed mit dem Stand des Streams)
 LiveEmbedBuilder = Callable[[dict], discord.Embed]
 
 def build_offline_embed(lang: dict, streamer_name: str, duration: timedelta | None = None) -> discord.Embed:
@@ -246,6 +246,10 @@ async def _finish_stream(bot, monitored: dict, offline_for: int):
     # Erst nach dem Lesen beanspruchen: Ein neuer Stream danach setzt eigene Nachrichten, die wir nicht anfassen
     if not await db_stream_alerts.claim_stream_end(monitored["id"], monitored["offline_since"]):
         return
+    try:
+        await db_live_streams.delete_if_ended(monitored["id"])
+    except Exception:
+        log.exception("Stand des beendeten Streams %s konnte nicht gelöscht werden.", monitored["id"])
     ended_at = discord.utils.utcnow() - timedelta(seconds=offline_for or 0)
     for sub in live_messages:
         try:

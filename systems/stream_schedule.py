@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, UTC
 from cogs.utils import get_lang
 from config import DEV_GUILD_ID
-from database import db_limits, db_settings, db_stream_alerts, db_stream_schedule
+from database import db_content_blocks, db_limits, db_settings, db_stream_alerts, db_stream_schedule
 from emojis import NexusEmojis
 from systems import schedule_banner, schedule_images, twitch_api
 from systems.premium import is_premium
@@ -406,8 +406,8 @@ async def _sync_guild(guild: discord.Guild | None, guild_id: int, targets: list[
 class ScheduleError(Exception):
     """Erwarteter Abbruch. reason: "unavailable" (nicht freigegeben, siehe is_available), "not_monitored" (kein Twitch-Alert
     für den Kanal), "limit" (limit=, max= — max ist das Limit mit Premium), "not_enabled" (Einstellung für einen
-    ausgeschalteten Kanal), "premium" (eigener Text oder eigenes Bild ohne Premium), "no_custom_image",
-    "text_too_long" (max=) oder "image_rejected" (problem=)."""
+    ausgeschalteten Kanal), "premium" (eigener Text oder eigenes Bild ohne Premium), "blocked" (Server für eigene
+    Inhalte gesperrt), "no_custom_image", "text_too_long" (max=) oder "image_rejected" (problem=)."""
 
     def __init__(self, reason: str, **params):
         super().__init__(reason)
@@ -524,6 +524,15 @@ async def set_image_source(bot, guild_id: int, monitored_channel_id: int, source
     await sync_guild(bot, guild_id)
 
 
+async def remove_custom_content(bot, guild_id: int) -> int:
+    """Alle eigenen Texte und Bilder eines Servers entfernen und die Events sofort mit Standardtext und -bild
+    abgleichen (Owner-Befehl, z. B. nach einer Meldung). Gibt die Zahl der entfernten Einträge zurück."""
+    async with schedule_lock(guild_id):
+        removed = await db_stream_schedule.delete_all_custom(guild_id)
+    await sync_guild(bot, guild_id)
+    return removed
+
+
 async def _require_enabled(guild_id: int, monitored_channel_id: int) -> None:
     if all(r["monitored_channel_id"] != monitored_channel_id for r in await db_stream_schedule.get_syncs_for_guild(guild_id)):
         raise ScheduleError("not_enabled")
@@ -532,9 +541,11 @@ async def _require_enabled(guild_id: int, monitored_channel_id: int) -> None:
 async def set_custom_text(bot, guild_id: int, monitored_channel_id: int, text: str | None, *, sync: bool = True) -> None:
     """Eigene Beschreibung (Premium) mit Platzhaltern; leer = Standardtext. Gleicht sofort ab (sync=False: der
     Aufrufer gleicht selbst ab, z. B. einmal nach Text und Bild).
-    Wirft ScheduleError: "premium", "not_enabled", "text_too_long" (max=)."""
+    Wirft ScheduleError: "blocked", "premium", "not_enabled", "text_too_long" (max=)."""
     text = (text or "").strip() or None
     if text is not None:
+        if await db_content_blocks.is_blocked(guild_id):
+            raise ScheduleError("blocked")
         if not await is_premium(guild_id):
             raise ScheduleError("premium")
         if len(text) > MAX_TEXT_LENGTH:
@@ -550,9 +561,11 @@ async def set_custom_image(bot, guild_id: int, monitored_channel_id: int, data: 
     """Eigenes Bild (Premium): geprüft, auf 800×320 zugeschnitten, als JPEG gespeichert und gleich als Bildquelle
     gewählt. None entfernt es (die Bildquelle fällt dann auf das Spiel-Banner zurück). Gleicht sofort ab (sync wie
     bei set_custom_text).
-    Wirft ScheduleError: "premium", "not_enabled", "image_rejected" (problem= aus schedule_images.ImageRejected)."""
+    Wirft ScheduleError: "blocked", "premium", "not_enabled", "image_rejected" (problem= aus schedule_images.ImageRejected)."""
     image = image_hash = None
     if data is not None:
+        if await db_content_blocks.is_blocked(guild_id):
+            raise ScheduleError("blocked")
         if not await is_premium(guild_id):
             raise ScheduleError("premium")
         await _require_enabled(guild_id, monitored_channel_id)   # vor dem Rechnen: nichts umsonst verarbeiten

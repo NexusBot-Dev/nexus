@@ -1,7 +1,7 @@
 import logging
-import discord
 from discord.ext import commands, tasks
 from database import db_stream_alerts
+from systems import live_embed
 from systems.alert_dispatch import dispatch_alerts, end_stream_now
 from systems.youtube_api import get_latest_video_status, QuotaExceededError
 
@@ -72,32 +72,32 @@ class YoutubePolling(commands.Cog):
 
         # Fall B: Ist jetzt live (egal ob vorher live oder nicht) -> Live-Alert
         if is_live_now:
+            stream = stream_state(status)
+            await live_embed.remember(channel["id"], stream)
             await dispatch_alerts(
                 self.bot,
                 platform="youtube",
                 subs=subs,
                 is_live=True,
                 streamer_name=streamer_name,
-                build_live_embed=lambda lang: self._build_live_embed(lang, streamer_name, status),
-                stream_url=f"https://youtube.com/watch?v={status['video_id']}",
+                build_live_embed=lambda lang: live_embed.build_live_embed(lang, "youtube", streamer_name, stream),
+                stream_url=stream["url"],
                 dedupe=False,  # YouTube war bisher nicht Teil der plattformübergreifenden Duplikat-Logik
             )
-
-    @staticmethod
-    def _build_live_embed(lang: dict, streamer_name: str, status: dict) -> discord.Embed:
-        embed = discord.Embed(
-            title=lang.get("stream_live_title", "🔴 {streamer} is now live!").format(streamer=streamer_name),
-            description=status.get("title", ""),
-            url=f"https://youtube.com/watch?v={status['video_id']}",
-            color=discord.Color.red(),
-        )
-        if status.get("thumbnail_url"):
-            embed.set_image(url=status["thumbnail_url"])
-        return embed
 
     @poll_youtube_channels.before_loop
     async def before_poll(self):
         await self.bot.wait_until_ready()
+
+
+def stream_state(status: dict) -> dict:
+    """Stand für live_streams aus dem Video-Status (YouTube kennt keine Kategorie)."""
+    return {
+        "url": f"https://youtube.com/watch?v={status['video_id']}",
+        "title": status.get("title"),
+        "image_url": status.get("thumbnail_url"),
+    }
+
 
 async def setup(bot):
     await bot.add_cog(YoutubePolling(bot))

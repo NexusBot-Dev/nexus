@@ -191,6 +191,26 @@ async def set_custom_image(guild_id: int, monitored_channel_id: int, image: byte
             )
 
 
+async def delete_all_custom(guild_id: int) -> int:
+    """Eigene Texte und Bilder des ganzen Servers entfernen (Owner-Befehl bei rechtswidrigen Inhalten).
+    Kanäle mit eigenem Bild als Quelle fallen aufs Spiel-Banner zurück. Gibt die Zahl der entfernten Einträge zurück."""
+    async with db.pool.acquire() as conn:
+        await conn.begin()
+        try:
+            async with conn.cursor() as cur:
+                await cur.execute("DELETE FROM stream_schedule_custom WHERE guild_id = %s", (guild_id,))
+                removed = cur.rowcount
+                await cur.execute(
+                    "UPDATE stream_schedule_sync SET image_source = 'banner' WHERE guild_id = %s AND image_source = 'custom'",
+                    (guild_id,),
+                )
+            await conn.commit()
+        except Exception:
+            await conn.rollback()
+            raise
+    return removed
+
+
 async def delete_custom(guild_id: int, monitored_channel_id: int) -> None:
     """Text und Bild weg — wenn der Stream-Alert des Kanals entfernt wurde."""
     async with db.pool.acquire() as conn:

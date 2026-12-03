@@ -3,6 +3,7 @@
 Die Aufrufer prüfen vorher ihre Eingaben (Plattform, Name, Kanal, Nachricht) und übersetzen
 einen `AlertError` in ihre eigene Meldung; hier passiert alles ab der Limit-Prüfung.
 """
+import asyncio
 import logging
 from dataclasses import dataclass
 from database import db_limits, db_stream_alerts
@@ -65,7 +66,7 @@ async def add_alert(
                 )
                 if sub_ids:
                     await db_stream_alerts.set_eventsub_ids(
-                        monitored["id"], sub_ids.get("online_id"), sub_ids.get("offline_id")
+                        monitored["id"], sub_ids.get("online_id"), sub_ids.get("offline_id"), sub_ids.get("update_id")
                     )
                 if handler.on_channel_created:
                     try:
@@ -118,6 +119,33 @@ async def prune_orphaned_channels() -> int:
     if pruned:
         log.info("%s verwaiste(n) Streamer gelöscht (kein Server hatte sie mehr abonniert).", pruned)
     return pruned
+
+
+async def add_missing_update_subscriptions(pause_seconds: float = 1.0) -> int:
+    """Rüstet bei Streamern, die vor den Titel-/Kategorie-Abos eingerichtet wurden, das Abo nach (beim Bot-Start).
+    Einer nach dem anderen; schlägt eins fehl, wird es beim nächsten Start erneut versucht."""
+    platforms = tuple(name for name, handler in PLATFORM_HANDLERS.items() if handler.create_update_subscription)
+    if not platforms:
+        return 0
+    added = 0
+    for row in await db_stream_alerts.get_channels_without_update_subscription(platforms):
+        try:
+            # Gleiche Sperre wie add_alert/remove_alert: Wird der Streamer gerade entfernt, kein neues Abo anlegen
+            async with streamer_lock(row["platform"], row["platform_channel_id"]):
+                monitored = await db_stream_alerts.get_monitored_channel_by_id(row["id"])
+                if monitored is None or monitored.get("eventsub_update_id"):
+                    continue
+                handler = PLATFORM_HANDLERS[row["platform"]]
+                update_id = await handler.create_update_subscription(row["platform_channel_id"])
+                await db_stream_alerts.set_update_subscription(row["id"], update_id)
+                added += 1
+        except Exception:
+            log.exception("Titel-/Kategorie-Abo für %s (%s) konnte nicht nachgerüstet werden.",
+                          row["streamer_name"], row["platform"])
+        await asyncio.sleep(pause_seconds)
+    if added:
+        log.info("Titel-/Kategorie-Abos für %s Streamer nachgerüstet.", added)
+    return added
 
 
 async def _delete_channel(monitored: dict) -> None:

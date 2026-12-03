@@ -357,6 +357,8 @@ async def schedule_custom(ctx: DashCtx) -> dict:
     except stream_schedule.ScheduleError as e:
         if e.reason == "premium":
             raise DashboardError("dash_err_sched_premium") from None
+        if e.reason == "blocked":
+            raise DashboardError("dash_err_sched_blocked") from None
         if e.reason == "image_rejected":
             raise DashboardError(_IMAGE_PROBLEMS.get(e.params["problem"], "dash_err_sched_image_not_an_image"),
                                  mb=schedule_images.MAX_UPLOAD_BYTES // (1024 * 1024)) from None

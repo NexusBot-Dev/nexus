@@ -1,8 +1,8 @@
 import discord
 from dataclasses import dataclass
-from database import db_levels, db_reaction_roles, db_stream_alerts, db_stream_schedule
+from database import db_auto_roles, db_levels, db_reaction_roles, db_stream_alerts, db_stream_schedule
 from systems.hierarchy import (
-    can_manage_role, can_use_channel, missing_perms,
+    SELF_ASSIGN_BLOCKED_PERMS, can_manage_role, can_use_channel, missing_perms,
     dangerous_roles_above_bot, everyone_is_dangerous, perm_label,
 )
 
@@ -21,6 +21,12 @@ class GuildIssue:
     section: str   # "perms" | "hierarchy" | "channels" | "roles" | "tickets" | "alerts"
     severity: str  # "info" | "warn" | "error" — "info" zählt NICHT als Problem
     text: str
+    # Sprachunabhängige Kennung aus dem Inhalt des Problems: ändert sich das Problem (z. B. ein weiteres
+    # fehlendes Recht), ist es eine neue Kennung. Das Dashboard merkt sich daran „Gelesen“ (dashboard/health.py).
+    key: str
+
+def _key(*parts) -> str:
+    return ":".join(",".join(sorted(map(str, p))) if isinstance(p, (list, tuple, set, frozenset)) else str(p) for p in parts)
 
 def _perm_list(perms) -> str:
     return ", ".join(f"`{perm_label(p)}`" for p in perms)
@@ -45,14 +51,14 @@ async def get_guild_issues(guild: discord.Guild, settings: dict, lang: dict) -> 
         if miss := missing_perms(guild, *RECOMMENDED_PERMS):
             issues.append(GuildIssue("perms", "warn", lang.get(
                 "diag_perms_missing", "Missing permissions: {perms}"
-            ).format(perms=_perm_list(miss))))
+            ).format(perms=_perm_list(miss)), _key("perms", miss)))
 
     # ─── 2. Hierarchie ─────────────────────────────────────────────────
     everyone_perms = everyone_is_dangerous(guild)
     if everyone_perms:
         issues.append(GuildIssue("hierarchy", "error", lang.get(
             "diag_everyone_dangerous", "@everyone has dangerous permissions: {perms}"
-        ).format(perms=_perm_list(everyone_perms))))
+        ).format(perms=_perm_list(everyone_perms)), _key("everyone_dangerous", everyone_perms)))
 
     above = dangerous_roles_above_bot(guild)
     if above:
@@ -60,7 +66,7 @@ async def get_guild_issues(guild: discord.Guild, settings: dict, lang: dict) -> 
         # Bewusst nur informativ (wie im ursprünglichen /diagnose): kein Fehler, zählt nicht als Problem
         issues.append(GuildIssue("hierarchy", "info", lang.get(
             "diag_roles_above_short", "Roles with moderation rights are above Nexus: {roles}"
-        ).format(roles=names)))
+        ).format(roles=names), _key("roles_above", [r.id for r in above])))
 
     # ─── 3. Konfigurierte Channels ─────────────────────────────────────
     channel_checks = [
@@ -95,7 +101,7 @@ async def get_guild_issues(guild: discord.Guild, settings: dict, lang: dict) -> 
         if channel is None:
             issues.append(GuildIssue("channels", "error", f"{label}: " + lang.get(
                 "diag_channel_deleted", "channel no longer exists"
-            )))
+            ), _key("channel_deleted", key, cid)))
             continue
         check = can_use_channel(channel, *perms)
         if not check:
@@ -103,9 +109,10 @@ async def get_guild_issues(guild: discord.Guild, settings: dict, lang: dict) -> 
                 lang.get("diag_channel_no_access", "no access")
                 if not check.missing else _perm_list(check.missing)
             )
-            issues.append(GuildIssue("channels", "error", f"{label}: {channel.mention} — {reason}"))
+            issues.append(GuildIssue("channels", "error", f"{label}: {channel.mention} — {reason}",
+                                     _key("channel_access", key, cid, check.missing or ["no_access"])))
 
-    # ─── 4. Rollen aus Modulen (Levels, Reaction Roles) ────────────────
+    # ─── 4. Rollen aus Modulen (Levels, Reaction Roles, Auto-Rollen) ────────────────
     role_sources: list[tuple[str, int]] = []
     if modules.get("levels"):
         for row in await db_levels.get_all_level_roles(guild.id):
@@ -114,6 +121,12 @@ async def get_guild_issues(guild: discord.Guild, settings: dict, lang: dict) -> 
         for msg in await db_reaction_roles.get_all_reaction_role_messages(guild.id):
             for rr in await db_reaction_roles.get_reaction_roles(guild.id, msg["message_id"]):
                 role_sources.append((lang.get("diag_src_rr", "Reaction Role"), rr["role_id"]))
+    auto_role_ids: set[int] = set()
+    if modules.get("auto_roles"):
+        for role_ids in (await db_auto_roles.get_all(guild.id)).values():
+            auto_role_ids.update(role_ids)
+            for role_id in role_ids:
+                role_sources.append((lang.get("diag_src_auto_role", "Auto role"), role_id))
 
     seen: set[int] = set()
     for source, role_id in role_sources:
@@ -124,20 +137,25 @@ async def get_guild_issues(guild: discord.Guild, settings: dict, lang: dict) -> 
         if role is None:
             issues.append(GuildIssue("roles", "error", f"{source}: " + lang.get(
                 "diag_role_deleted", "role no longer exists"
-            )))
+            ), _key("role_deleted", role_id)))
             continue
         check = can_manage_role(guild, role)
         if not check:
             issues.append(GuildIssue("roles", "error", f"{source}: {role.mention} — " + lang.get(
                 "diag_role_not_manageable", "Nexus can't assign this role"
-            )))
+            ), _key("role_unmanageable", role_id)))
+        elif role_id in auto_role_ids and (risky := [p for p in sorted(SELF_ASSIGN_BLOCKED_PERMS) if getattr(role.permissions, p)]):
+            # Hat die Rolle nach dem Eintragen Mod-/Admin-Rechte bekommen, vergibt Nexus sie nicht (systems/auto_roles)
+            issues.append(GuildIssue("roles", "error", lang.get(
+                "diag_auto_role_dangerous", "Auto role {role} has moderation/admin permissions ({perms}), so Nexus doesn't give it out"
+            ).format(role=role.mention, perms=_perm_list(risky)), _key("auto_role_dangerous", role_id, risky)))
 
     # ─── 5. Tickets ────────────────────────────────────────────────────
     if modules.get("tickets"):
         if miss := missing_perms(guild, "manage_channels", "manage_roles"):
             issues.append(GuildIssue("tickets", "error", lang.get(
                 "diag_tickets_missing", "Tickets can't be created. Missing: {perms}"
-            ).format(perms=_perm_list(miss))))
+            ).format(perms=_perm_list(miss)), _key("tickets_perms", miss)))
 
     # ─── 6. Stream-Alerts (Ziel-Channels + Ping-Rollen) ────────────────
     if modules.get("stream_alerts"):
@@ -153,7 +171,7 @@ async def get_guild_issues(guild: discord.Guild, settings: dict, lang: dict) -> 
             if channel is None:
                 issues.append(GuildIssue("alerts", "error", f"{label}: " + lang.get(
                     "diag_channel_deleted", "channel no longer exists"
-                )))
+                ), _key("alert_channel_deleted", cid)))
                 continue
             check = can_use_channel(channel, "send_messages", "embed_links")
             if not check:
@@ -161,7 +179,8 @@ async def get_guild_issues(guild: discord.Guild, settings: dict, lang: dict) -> 
                     lang.get("diag_channel_no_access", "no access")
                     if not check.missing else _perm_list(check.missing)
                 )
-                issues.append(GuildIssue("alerts", "error", f"{label}: {channel.mention} — {reason}"))
+                issues.append(GuildIssue("alerts", "error", f"{label}: {channel.mention} — {reason}",
+                                         _key("alert_channel_access", cid, check.missing or ["no_access"])))
 
         roles: dict[int, list[str]] = {}
         for platform in sorted({sub["platform"] for sub in subs}):
@@ -175,12 +194,12 @@ async def get_guild_issues(guild: discord.Guild, settings: dict, lang: dict) -> 
             if role is None:
                 issues.append(GuildIssue("alerts", "warn", lang.get(
                     "diag_alert_role_deleted", "🔔 Ping role for {platform} no longer exists"
-                ).format(platform=", ".join(platforms))))
+                ).format(platform=", ".join(platforms)), _key("alert_role_deleted", role_id)))
             elif not role.mentionable and not can_ping_any:
                 issues.append(GuildIssue("alerts", "warn", lang.get(
                     "diag_alert_role_unmentionable",
                     "🔔 {role} can't be pinged: it isn't mentionable and I lack “Mention Everyone”",
-                ).format(role=role.mention)))
+                ).format(role=role.mention), _key("alert_role_unmentionable", role_id)))
 
         # Streamplan als Discord-Events: braucht „Events erstellen“ — nur, wenn der Abgleich für einen
         # überwachten Twitch-Kanal eingeschaltet ist (sonst wäre der Hinweis nur Rauschen)
@@ -192,6 +211,6 @@ async def get_guild_issues(guild: discord.Guild, settings: dict, lang: dict) -> 
                 issues.append(GuildIssue("alerts", "error", lang.get(
                     "diag_schedule_missing_perm",
                     "📅 Stream schedule: I'm missing `Create Events` — no events can be created or updated.",
-                )))
+                ), _key("schedule_create_events")))
 
     return issues

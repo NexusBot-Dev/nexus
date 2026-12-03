@@ -16,6 +16,7 @@ class Issue(str, Enum):
     ROLE_MANAGED       = "role_managed"        # Bot-/Integrations-/Booster-Rolle
     ROLE_DEFAULT       = "role_default"        # @everyone
     ROLE_DANGEROUS     = "role_dangerous"      # Rolle mit Mod-/Admin-Rechten, nur für Admins freigegeben
+    AUTO_ROLE_DANGEROUS = "auto_role_dangerous" # Auto-Rolle mit Mod-/Admin-Rechten: bekäme jeder, der beitritt
     ACTOR_MISSING_PERMS = "actor_missing_perms" # dem ausführenden User fehlt eine Permission
     NO_CHANNEL_ACCESS  = "no_channel_access"   # Channel nicht sichtbar
 
@@ -162,6 +163,20 @@ def can_grant_role(
 
     return OK
 
+def can_auto_assign_role(
+    guild: discord.Guild,
+    role: discord.Role,
+    actor: discord.Member,
+) -> PermCheck:
+    """Darf `actor` diese Rolle als Auto-Rolle einrichten (bekommt jeder beim Beitritt)?
+    Wie can_grant_role, aber Mod-/Admin-Rechte sind auch für Admins gesperrt: jeder, der dem
+    Server beitritt, hätte sie sofort — z. B. ein Raid-Account."""
+    if not (check := can_grant_role(guild, role, actor)):
+        return check
+    if risky := tuple(p for p in sorted(SELF_ASSIGN_BLOCKED_PERMS) if getattr(role.permissions, p)):
+        return PermCheck(Issue.AUTO_ROLE_DANGEROUS, subject=role.mention, missing=risky)
+    return OK
+
 # ─── Channels ──────────────────────────────────────────────────────────────────
 
 def can_use_channel(channel: discord.abc.GuildChannel, *perms: str) -> PermCheck:
@@ -237,6 +252,7 @@ _FALLBACKS: dict[Issue, str] = {
     Issue.ROLE_MANAGED:      "{subject} is managed by an integration and can't be assigned.",
     Issue.ROLE_DEFAULT:      "@everyone can't be assigned.",
     Issue.ROLE_DANGEROUS:    "{subject} has moderation/admin permissions ({perms}). Only administrators can make it self-assignable.",
+    Issue.AUTO_ROLE_DANGEROUS: "{subject} has moderation/admin permissions ({perms}). Every new member would get them, so it can't be an auto role.",
     Issue.ACTOR_MISSING_PERMS: "You're missing the following permissions: {perms}",
     Issue.NO_CHANNEL_ACCESS: "I can't see {subject}. Please give Nexus access to that channel.",
 }

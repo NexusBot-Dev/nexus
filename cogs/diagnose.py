@@ -89,8 +89,8 @@ class Diagnose(commands.Cog):
                 alert_lines = [f"{OK} " + lang.get("diag_alerts_ok", "All alert channels and ping roles are fine.")]
             embed.add_field(name=f"{NexusEmojis.Modules.BROADCAST} {lang.get('diag_section_alerts', 'Stream alerts')}", value=_lines(alert_lines, lang), inline=False)
 
-        # ─── 4. Rollen aus Modulen (Levels, Reaction Roles) ────────────────
-        if modules.get("levels") or modules.get("reaction_roles"):
+        # ─── 4. Rollen aus Modulen (Levels, Reaction Roles, Auto-Rollen) ───
+        if modules.get("levels") or modules.get("reaction_roles") or modules.get("auto_roles"):
             role_lines = _section_lines(issues, "roles")
             if not role_lines:
                 role_lines = [f"{OK} " + lang.get("diag_roles_ok", "All module roles can be assigned.")]

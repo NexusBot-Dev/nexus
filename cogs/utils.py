@@ -13,6 +13,7 @@ CORE_MODULES = {"moderation", "embeds", "giveaways"}
 # Anzeige-Metadaten für die "Modul deaktiviert"-Karte
 MODULE_DISPLAY = {
     "welcome":        ("👋", "Welcome"),
+    "auto_roles":     ("🏷️", "Auto Roles"),
     "boosts":         (NexusEmojis.Modules.BOOST, "Boosts"),
     "reaction_roles": ("🎭", "Reaction Roles"),
     "embeds":         ("📋", "Embeds"),

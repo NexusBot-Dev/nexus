@@ -12,6 +12,7 @@ DEFAULT_MODULES = {
     "moderation":     True,
     "levels":         False,
     "welcome":        False,
+    "auto_roles":     False,
     "reaction_roles": False,
     "boosts":         False,
     "embeds":         False,
@@ -194,7 +195,8 @@ async def delete_old_guilds(days: int = 7):
 
 async def delete_guild_data(guild_ids: list[int]) -> bool:
     """Löscht alle Daten der Guilds aus jeder Tabelle mit guild_id — außer premium, damit bezahltes
-    oder geschenktes Premium bei einer erneuten Einladung erhalten bleibt.
+    oder geschenktes Premium bei einer erneuten Einladung erhalten bleibt, und content_blocks, damit eine
+    Sperre wegen rechtswidriger Inhalte nicht durch Rauswerfen und neu Einladen verschwindet.
     Alles oder nichts (eine Transaktion); False, wenn die Löschung zurückgerollt wurde."""
     if not guild_ids:
         return True
@@ -202,7 +204,7 @@ async def delete_guild_data(guild_ids: list[int]) -> bool:
 
     async with db.pool.acquire() as conn:
         async with conn.cursor() as cur:
-            EXCLUDED_TABLES = {"premium"}
+            EXCLUDED_TABLES = {"premium", "content_blocks"}
             await cur.execute(
                 """SELECT table_name FROM information_schema.columns
                    WHERE table_schema = DATABASE() AND column_name = 'guild_id'"""
@@ -248,3 +250,33 @@ async def is_setup_complete(guild_id: int) -> bool:
     if row is None:
         return False
     return bool(row["setup_complete"])
+
+# ─── Dashboard-Hinweise „Gelesen“ (dashboard/health.py) ──────────────────────
+
+async def get_dismissed_issues(guild_id: int) -> set[str]:
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT issue_key FROM dashboard_dismissed_issues WHERE guild_id = %s", (guild_id,))
+            return {row[0] for row in await cur.fetchall()}
+
+
+async def dismiss_issue(guild_id: int, issue_key: str) -> None:
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "INSERT IGNORE INTO dashboard_dismissed_issues (guild_id, issue_key) VALUES (%s, %s)",
+                (guild_id, issue_key),
+            )
+
+
+async def restore_issues(guild_id: int, issue_keys: set[str]) -> None:
+    """„Wieder anzeigen“ — und Aufräumen, wenn ein ausgeblendetes Problem behoben ist."""
+    if not issue_keys:
+        return
+    placeholders = ", ".join(["%s"] * len(issue_keys))
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                f"DELETE FROM dashboard_dismissed_issues WHERE guild_id = %s AND issue_key IN ({placeholders})",
+                (guild_id, *sorted(issue_keys)),
+            )

@@ -36,6 +36,7 @@ if not TEST_DB["name"].endswith("_test"):
     raise SystemExit(f"TEST_DB_NAME muss auf _test enden (ist: {TEST_DB['name']!r}) — die Tests leeren die Datenbank.")
 
 DASHBOARD_TOKEN = "t" * 40
+TOPGG_WEBHOOK_SECRET = "whs_" + "s" * 40
 
 # ── Konfiguration für config.py, bevor irgendein Bot-Modul importiert wird ────────────────────────
 _secret_dir = pathlib.Path(tempfile.mkdtemp(prefix="nexus-tests-"))
@@ -66,6 +67,7 @@ os.environ.update({
     "DB_NAME": TEST_DB["name"], "DB_USER": TEST_DB["user"],
     "NEXUS_DB_PASSWORD_FILE": _secret("db_password", TEST_DB["password"]),
     "DASHBOARD_TOKEN_FILE": _secret("dashboard_token", DASHBOARD_TOKEN),
+    "TOPGG_WEBHOOK_SECRET_FILE": _secret("topgg_webhook_secret", TOPGG_WEBHOOK_SECRET),
 })
 
 import aiomysql  # noqa: E402
@@ -86,7 +88,7 @@ FEATURE_LIMITS = {
     "boost_messages": (1, 5), "saved_embeds": (5, 100), "stream_alerts_kick": (1, 5),
     "stream_alerts_twitch": (1, 5), "stream_alerts_youtube": (1, 3), "stream_schedule_days": (7, 7),
     "stream_schedule_streamers": (1, 5), "ticket_categories": (2, 10), "welcome_messages": (1, 5),
-    "automod_escalation_steps": (1, 5),
+    "automod_escalation_steps": (1, 5), "auto_roles": (2, 5),
 }
 
 # ── Eine Event-Loop für alles ─────────────────────────────────────────────────────────────────────
@@ -279,6 +281,8 @@ class FakePlatforms:
                 monkeypatch.setattr(handler, "create_subscriptions", self._creator(platform))
             if handler.delete_subscriptions:
                 monkeypatch.setattr(handler, "delete_subscriptions", self._deleter(platform))
+            if handler.create_update_subscription:
+                monkeypatch.setattr(handler, "create_update_subscription", self._update_creator(platform))
 
     def add(self, platform: str, login: str, external_id: str, display_name: str | None = None):
         self.streamers[platform][login] = (external_id, display_name or login)
@@ -305,8 +309,19 @@ class FakePlatforms:
             if (platform, external_id) in self.active:   # wie Twitch: 409 "subscription already exists"
                 raise RuntimeError("Twitch-API-Fehler (409): subscription already exists")
             self.active.add((platform, external_id))
-            return {"online_id": f"{platform}-on-{external_id}", "offline_id": f"{platform}-off-{external_id}"}
+            return {"online_id": f"{platform}-on-{external_id}", "offline_id": f"{platform}-off-{external_id}",
+                    "update_id": f"{platform}-upd-{external_id}"}
         return create_subscriptions
+
+    def _update_creator(self, platform):
+        """Nur das Titel-/Kategorie-Abo (Nachrüsten beim Start)."""
+        async def create_update_subscription(external_id):
+            self.calls.append(("subscribe_update", platform, external_id))
+            await asyncio.sleep(0.01)
+            if self.fail_subscriptions:
+                raise RuntimeError("Plattform-API nicht erreichbar")
+            return f"{platform}-upd-{external_id}"
+        return create_update_subscription
 
     def _deleter(self, platform):
         async def delete_subscriptions(monitored):

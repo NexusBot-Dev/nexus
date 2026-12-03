@@ -95,6 +95,12 @@ def _limit_text(lang: dict, cap: int) -> str:
         "This panel already has the maximum of {max} roles. Remove a role first or create a second panel.",
     ).format(max=cap))
 
+def _mode_label(lang: dict, mode: str) -> str:
+    """Modus einer Reaktionsrolle so benannt wie auf den Buttons beim Anlegen."""
+    if mode == "unique":
+        return lang.get("rr_btn_unique_premium", "Unique")
+    return lang.get("rr_btn_toggle", "Toggle")
+
 # ─── Setup Flow Views ────────────────────────────────────────────────────────
 
 class ReactionRoleCreateModal(NexusModal):
@@ -474,7 +480,7 @@ class ModeSelectView(NexusView):
             title=self.lang.get("rr_role_added_title", "{nexus_checkmark} Role added!").format(nexus_checkmark=NexusEmojis.CHECKMARK),
             description=self.lang.get(
                 "rr_added", "{emoji} → {role} (Mode: {mode})"
-            ).format(emoji=self.emoji, role=self.role.mention, mode=mode),
+            ).format(emoji=self.emoji, role=self.role.mention, mode=_mode_label(self.lang, mode)),
             color=color,
         )
         embed.set_footer(text=self.lang.get("rr_add_another_hint", "Would you like to add more roles?"))
@@ -944,7 +950,7 @@ class PanelEditView(NexusView):
         role_lines = []
         for rr in self.entries:
             role_text = f"<@&{rr['role_id']}>" if guild.get_role(rr["role_id"]) else deleted_label
-            role_lines.append(f"{rr['emoji']} → {role_text} ({rr['mode']})")
+            role_lines.append(f"{rr['emoji']} → {role_text} ({_mode_label(lang, rr['mode'])})")
         embed.add_field(
             name=lang.get("rr_edit_roles_field", "🎭 Roles ({count}/{max})").format(
                 count=len(self.entries), max=_entry_cap(mode)
@@ -1100,7 +1106,7 @@ class PanelEntrySelectView(NexusView):
                 label=_clip(role.name if role else deleted_label),
                 value=str(rr["id"]),
                 emoji=emoji,
-                description=_clip(rr["mode"]),
+                description=_clip(_mode_label(self.lang, rr["mode"])),
             ))
 
         if action == "remove":
@@ -1429,12 +1435,12 @@ class ReactionRoles(commands.Cog):
                 interaction.guild_id, msg_data["message_id"]
             )
             role_list = "\n".join(
-                f"{rr['emoji']} → <@&{rr['role_id']}> ({rr['mode']})"
+                f"{rr['emoji']} → <@&{rr['role_id']}> ({_mode_label(lang, rr['mode'])})"
                 for rr in roles
             )
             embed.add_field(
-                name=f"Nachricht `{msg_data['message_id']}`" + 
-                    (f" — {msg_data['title']}" if msg_data.get('title') else ""),
+                name=lang.get("rr_list_message", "Message `{message_id}`").format(message_id=msg_data["message_id"])
+                    + (f" — {msg_data['title']}" if msg_data.get("title") else ""),
                 value=role_list or "—",
                 inline=False,
             )

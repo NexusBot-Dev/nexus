@@ -34,7 +34,22 @@ async def _twitch_create_subscriptions(broadcaster_id: str) -> dict:
     from config import TWITCH_WEBHOOK_SECRET
     online_id = await create_eventsub_subscription("stream.online", broadcaster_id, CALLBACK_URL, TWITCH_WEBHOOK_SECRET)
     offline_id = await create_eventsub_subscription("stream.offline", broadcaster_id, CALLBACK_URL, TWITCH_WEBHOOK_SECRET)
-    return {"online_id": online_id, "offline_id": offline_id}
+    return {"online_id": online_id, "offline_id": offline_id,
+            "update_id": await _optional_update_subscription(broadcaster_id)}
+
+async def _twitch_create_update_subscription(broadcaster_id: str) -> str:
+    """Titel-/Kategorie-Änderungen (channel.update, Version 2: ohne Freigabe durch den Streamer)."""
+    from config import TWITCH_WEBHOOK_SECRET
+    return await create_eventsub_subscription("channel.update", broadcaster_id, CALLBACK_URL, TWITCH_WEBHOOK_SECRET,
+                                              version="2")
+
+async def _optional_update_subscription(broadcaster_id: str) -> str | None:
+    """Ohne dieses Abo funktioniert der Alert trotzdem — Fehler nur loggen, beim nächsten Start wird nachgerüstet."""
+    try:
+        return await _twitch_create_update_subscription(broadcaster_id)
+    except Exception:
+        log.exception("channel.update-Abo für Twitch-Kanal %s fehlgeschlagen — wird nachgerüstet.", broadcaster_id)
+        return None
 
 async def _fetch_new_token(session: aiohttp.ClientSession) -> str:
     async with session.post(
@@ -131,11 +146,12 @@ async def helix_delete(endpoint: str, params: dict) -> None:
                 body = await resp.text()
                 raise RuntimeError(f"Twitch-API-Löschung fehlgeschlagen ({resp.status}): {body}")
 
-async def create_eventsub_subscription(sub_type: str, broadcaster_id: str, callback_url: str, secret: str) -> str:
-    """Legt eine EventSub-Subscription an (stream.online/stream.offline). Gibt die Subscription-ID zurück."""
+async def create_eventsub_subscription(sub_type: str, broadcaster_id: str, callback_url: str, secret: str,
+                                      version: str = "1") -> str:
+    """Legt eine EventSub-Subscription an (stream.online/stream.offline/channel.update). Gibt die Subscription-ID zurück."""
     body = {
         "type": sub_type,
-        "version": "1",
+        "version": version,
         "condition": {"broadcaster_user_id": broadcaster_id},
         "transport": {
             "method": "webhook",
@@ -217,10 +233,13 @@ async def _twitch_delete_subscriptions(monitored: dict) -> None:
         await delete_eventsub_subscription(monitored["eventsub_online_id"])
     if monitored.get("eventsub_offline_id"):
         await delete_eventsub_subscription(monitored["eventsub_offline_id"])
+    if monitored.get("eventsub_update_id"):
+        await delete_eventsub_subscription(monitored["eventsub_update_id"])
 
 register_platform("twitch", PlatformHandler(
     normalize_input=normalize_twitch_input,
     resolve_user=get_user_by_login,
     create_subscriptions=_twitch_create_subscriptions,
     delete_subscriptions=_twitch_delete_subscriptions,
+    create_update_subscription=_twitch_create_update_subscription,
 ))

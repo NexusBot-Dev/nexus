@@ -9,7 +9,7 @@ from typing import Literal
 from database import db_settings
 from database import db_automod
 from cogs.utils import get_lang, get_member_safe
-from systems import shield_prompts, shield_whitelist
+from systems import shield_assets, shield_prompts, shield_whitelist
 from systems.ui import with_emoji
 from systems.timeouts import MAX_TIMEOUT, timeout_until
 from emojis import NexusEmojis
@@ -23,9 +23,14 @@ _quarantined_users = set()
 _restore_cache = defaultdict(list)
 _restore_flagged: dict[tuple[int, int], float] = {}   # (guild, user) -> monotonic-Zeitpunkt der letzten Vorwarnung
 _restore_actors: dict[tuple[int, int], tuple[int, float]] = {}  # (guild, gelöschtes Ziel) -> (Verursacher, monotonic)
+_assets_backfilled = False
+_guild_restoring: dict[int, float] = {}   # guild -> monotonic: bis dahin sind Server-Änderungen Nexus' eigenes Restore
 
 RESTORE_WINDOW = 15
 RESTORE_STAGGER_SECONDS = 0.35
+GUILD_RESTORE_GRACE = 5            # Server-Änderungen kurz nach dem eigenen Restore nicht erneut merken
+GUILD_IDENTITY_FIELDS = ("name", "icon", "banner")
+_IMAGE_NOT_SAVED = object()        # Restore-Cache: vom alten Bild gab es keine Sicherung (systems/shield_assets.py)
 
 SHIELD_WINDOW_SECONDS = 5          # Zeitfenster für den Score
 RESTORE_THRESHOLD = 3.0            # Stufe 1: Vorwarnung — wiederherstellen, niemanden bestrafen
@@ -37,6 +42,7 @@ SHIELD_ACTION_WEIGHTS = {
     discord.AuditLogAction.channel_delete:     1.0,
     discord.AuditLogAction.role_delete:        1.0,
     discord.AuditLogAction.bot_add:            1.0,
+    discord.AuditLogAction.guild_update:       1.0,   # nur Name/Icon/Banner, siehe _event_weight
     discord.AuditLogAction.kick:               0.75,
     discord.AuditLogAction.ban:                0.75,
     discord.AuditLogAction.role_update:        0.3,
@@ -74,6 +80,18 @@ def _serialize_overwrites(overwrites: dict) -> list[dict]:
             "deny": overwrite.pair()[1].value,
         })
     return result
+
+def _touches_guild_identity(after) -> bool:
+    """Ändert ein guild_update-Eintrag Name, Icon oder Banner? (Im Audit-Log-Diff stehen nur geänderte Felder.)"""
+    return any(hasattr(after, field) for field in GUILD_IDENTITY_FIELDS)
+
+def _assign_guild_actor(guild_id: int, user_id: int) -> None:
+    """Ordnet den Audit-Log-Eintrag der ältesten noch offenen Server-Änderung im Restore-Cache zu.
+    Gateway-Ereignis und Audit-Log-Eintrag kommen in derselben Reihenfolge an."""
+    for e in _restore_cache.get(guild_id, []):
+        if e["type"] == "guild" and e["data"]["actor"] is None:
+            e["data"]["actor"] = user_id
+            return
 
 # ─── Scoring ─────────────────────────────────────────────────────────────────
 
@@ -113,6 +131,9 @@ def _event_weight(guild: discord.Guild, user_actions: list[dict], e: dict) -> fl
     if action in (discord.AuditLogAction.role_update, discord.AuditLogAction.member_role_update):
         dangerous = _is_dangerous_permission_change(e.get("before"), e.get("after"))
         weight *= 1.5 if dangerous else 0.1
+
+    if action == discord.AuditLogAction.guild_update and not _touches_guild_identity(e.get("after")):
+        weight = 0.0
 
     if action == discord.AuditLogAction.channel_delete:
         total_channels = max(len(guild.channels), 1)
@@ -234,6 +255,15 @@ def _format_removed_roles(lang: dict, roles: list[discord.Role] | None) -> str:
         text = text[:900].rsplit(",", 1)[0] + " …"
     return "\n" + lang.get("shield_log_removed_roles", "Removed roles: {roles}").format(roles=text)
 
+_GUILD_FIELD_DEFAULTS = {"name": "Server name", "icon": "Server icon", "banner": "Server banner"}
+_GUILD_ISSUE_DEFAULTS = {
+    "icon_unavailable": "There was no backup of the old server icon. Please set it again in the server settings.",
+    "banner_unavailable": "There was no backup of the old server banner. Please set it again in the server settings.",
+    "banner_no_boost": "The server banner was not restored: it needs boost level 2.",
+    "guild_forbidden": "Server name, icon and banner were not restored: Nexus needs the \"Manage Server\" permission.",
+    "guild_failed": "Server name, icon and banner could not be restored. Please check them in the server settings.",
+}
+
 async def _send_shield_log(
     bot,
     guild: discord.Guild,
@@ -324,6 +354,19 @@ async def _send_shield_log(
         )
         if not warning:
             restore_lines += "\n" + f"{restore_results['bans']} " + lang.get("shield_log_restore_bans", "Bans revoked")
+        if restore_results.get("guild"):
+            restore_lines += "\n" + ", ".join(
+                lang.get(f"shield_log_restore_server_{f}", _GUILD_FIELD_DEFAULTS[f]) for f in restore_results["guild"]
+            )
+        for issue in restore_results.get("guild_issues", []):
+            restore_lines += "\n\n" + with_emoji(NexusEmojis.WARNING, lang.get(
+                f"shield_log_restore_{issue}", _GUILD_ISSUE_DEFAULTS[issue],
+            ))
+        if restore_results.get("roles_capped"):
+            restore_lines += "\n\n" + with_emoji(NexusEmojis.WARNING, lang.get(
+                "shield_log_restore_roles_capped",
+                "Not all roles could be put back in place ({count}). Please move them back up in the server settings.",
+            ).format(count=restore_results["roles_capped"]))
         if not guild.me.guild_permissions.administrator:
             restore_lines += "\n\n" + with_emoji(NexusEmojis.WARNING, lang.get(
                 "shield_log_restore_no_admin",
@@ -372,12 +415,18 @@ async def _release_quarantine(guild_id: int, user_id: int):
     _quarantined_users.discard((guild_id, user_id))
 
 async def _restore_from_cache(guild: discord.Guild, entries: list[dict]) -> dict:
-    results = {"roles": 0, "channels": 0, "bans": 0}
+    results = {"roles": 0, "channels": 0, "bans": 0, "roles_capped": 0, "guild": [], "guild_issues": []}
     role_id_map: dict[int, discord.Role] = {}
+    old_positions: list[tuple[discord.Role, int]] = []
 
     roles    = [e["data"] for e in entries if e["type"] == "role"]
     channels = [e["data"] for e in entries if e["type"] == "channel"]
     bans     = [e["data"] for e in entries if e["type"] == "ban"]
+    guild_changes = [e["data"] for e in sorted(entries, key=lambda e: e["timestamp"]) if e["type"] == "guild"]
+
+    # zuerst: ein einziger Aufruf, und der umbenannte Server fällt allen sofort auf
+    if guild_changes:
+        results["guild"], results["guild_issues"] = await _restore_guild_identity(guild, guild_changes)
 
     for data in roles:
         try:
@@ -390,10 +439,14 @@ async def _restore_from_cache(guild: discord.Guild, entries: list[dict]) -> dict
                 reason="[Nexus Shield] Anti-Nuke Restore",
             )
             role_id_map[data["old_id"]] = new_role
+            old_positions.append((new_role, data.get("position", 0)))
             results["roles"] += 1
             await asyncio.sleep(RESTORE_STAGGER_SECONDS)
         except (discord.Forbidden, discord.HTTPException) as e:
             log.warning("[SHIELD] Konnte Rolle %s nicht wiederherstellen: %s", data["name"], e)
+
+    if old_positions:
+        results["roles_capped"] = await _restore_role_positions(guild, old_positions)
 
     for data in channels:
         rebuilt_overwrites: dict[discord.Role | discord.Member, discord.PermissionOverwrite] = {}
@@ -423,6 +476,66 @@ async def _restore_from_cache(guild: discord.Guild, entries: list[dict]) -> dict
             continue
 
     return results
+
+async def _restore_guild_identity(guild: discord.Guild, changes: list[dict]) -> tuple[list[str], list[str]]:
+    """Setzt Name, Icon und Banner auf den Stand vor der ersten Änderung zurück – in einem Aufruf.
+    Gibt die zurückgesetzten Felder und Hinweise fürs Log zurück."""
+    old: dict = {}
+    for data in changes:   # älteste zuerst: der Stand vor der ersten Änderung zählt
+        for field in GUILD_IDENTITY_FIELDS:
+            if field in data and field not in old:
+                old[field] = data[field]
+
+    fields: dict = {}
+    issues: list[str] = []
+    if "name" in old:
+        fields["name"] = old["name"]
+    for field in ("icon", "banner"):
+        if field not in old:
+            continue
+        value = old[field]   # None: vorher gab es kein Bild → wieder entfernen
+        if value is _IMAGE_NOT_SAVED:
+            issues.append(f"{field}_unavailable")
+            continue
+        if value is not None and field == "banner" and "BANNER" not in guild.features:
+            issues.append("banner_no_boost")
+            continue
+        fields[field] = value
+
+    if not fields:
+        return [], issues
+
+    _guild_restoring[guild.id] = time.monotonic() + GUILD_RESTORE_GRACE
+    try:
+        await guild.edit(**fields, reason="[Nexus Shield] Anti-Nuke Restore: Server")
+    except discord.Forbidden:
+        return [], [*issues, "guild_forbidden"]
+    except discord.HTTPException as e:
+        log.warning("[SHIELD] Konnte Server-Name/-Bilder auf %s nicht wiederherstellen: %s", guild.id, e)
+        return [], [*issues, "guild_failed"]
+    return [f for f in GUILD_IDENTITY_FIELDS if f in fields], issues
+
+async def _restore_role_positions(guild: discord.Guild, old_positions: list[tuple[discord.Role, int]]) -> int:
+    """Schiebt wiederhergestellte Rollen an ihre alte Stelle – in einem einzigen Aufruf. Über die eigene
+    Bot-Rolle darf Nexus nicht: solche Rollen landen direkt darunter. Gibt zurück, wie viele das betraf."""
+    highest_allowed = guild.me.top_role.position - 1
+    if highest_allowed < 1:
+        return len(old_positions)
+    positions: dict[discord.Role, int] = {}
+    capped = 0
+    # Von unten nach oben; mehrere gedeckelte Rollen landen gemeinsam direkt unter Nexus (Discord ordnet sie dann nach ID)
+    for role, old in sorted(old_positions, key=lambda item: item[1]):
+        target = max(1, old)
+        if target > highest_allowed:
+            target = highest_allowed
+            capped += 1
+        positions[role] = target
+    try:
+        await guild.edit_role_positions(positions=positions, reason="[Nexus Shield] Anti-Nuke Restore: Rollen-Position")
+    except (discord.Forbidden, discord.HTTPException) as e:
+        log.warning("[SHIELD] Konnte Rollen-Positionen auf %s nicht wiederherstellen: %s", guild.id, e)
+        return len(old_positions)
+    return capped
 
 async def _restore_deleted_channels(guild: discord.Guild, deleted_data: list[dict]) -> int:
     restored_count = 0
@@ -491,6 +604,9 @@ def _restore_target_id(entry: dict) -> int:
 def _caused_by(guild_id: int, entry: dict, actor_id: int) -> bool:
     """Stammt der Eintrag vom Akteur? Ohne bekannten Verursacher (Audit-Log-Eintrag noch nicht da)
     zählt er dazu — der fehlt praktisch nur bei Aktionen der letzten Sekunde, also beim laufenden Angriff."""
+    if entry["type"] == "guild":   # der Server ist immer dasselbe Ziel → Verursacher steht am Eintrag selbst
+        actor = entry["data"]["actor"]
+        return actor is None or actor == actor_id
     known = _restore_actors.get((guild_id, _restore_target_id(entry)))
     return known is None or known[0] == actor_id
 
@@ -560,6 +676,9 @@ class Shield(commands.Cog):
             for key in [k for k, (_, t) in _restore_actors.items() if mono - t >= RESTORE_WINDOW]:
                 del _restore_actors[key]
 
+            for guild_id in [g for g, until in _guild_restoring.items() if mono >= until]:
+                del _guild_restoring[guild_id]
+
             if removed_tracker_entries or removed_restore_entries or removed_flags:
                 log.info(
                     "[SHIELD-CLEANUP] %s Tracker-Einträge, %s Restore-Caches, %s Vorwarnungen bereinigt.",
@@ -571,6 +690,15 @@ class Shield(commands.Cog):
     @_cleanup_memory_trackers.before_loop
     async def _before_cleanup_memory(self):
         await self.bot.wait_until_ready()
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        # einmal pro Prozess: Server-Bilder sichern, die fehlen oder sich geändert haben, während Nexus offline war
+        global _assets_backfilled
+        if _assets_backfilled:
+            return
+        _assets_backfilled = True
+        _fire_and_forget(shield_assets.backfill(self.bot))
 
     # ─── Cache-Listener für Restore ───────────────────────────────────────────
 
@@ -601,9 +729,40 @@ class Shield(commands.Cog):
             "permissions": role.permissions.value,
             "hoist": role.hoist,
             "mentionable": role.mentionable,
+            "position": role.position,   # Discord legt neue Rollen ganz unten an – danach zurückschieben
         })
         # erst nach dem Merken fürs Restore — das zählt beim Angriff jede Millisekunde
         await shield_whitelist.forget(role.guild.id, role.id)
+
+    @commands.Cog.listener()
+    async def on_guild_update(self, before: discord.Guild, after: discord.Guild):
+        changed = [f for f in GUILD_IDENTITY_FIELDS if getattr(before, f) != getattr(after, f)]
+        if not changed:
+            return   # z. B. nur die Boost-Anzahl
+        if not bool(await db_automod.get_antinuke(after.id)):
+            return
+        images = [f for f in ("icon", "banner") if f in changed]
+        # Discord hat das alte Bild schon gelöscht → die Sicherung von vorher nehmen (systems/shield_assets.py)
+        stored = await db_automod.get_shield_assets(after.id) if images else {}
+
+        if time.monotonic() >= _guild_restoring.get(after.id, 0):   # sonst: Nexus' eigenes Restore
+            data = {"id": after.id, "actor": None}
+            if "name" in changed:
+                data["name"] = before.name
+            for field in images:
+                asset = getattr(before, field)
+                if asset is None:
+                    data[field] = None
+                elif field in stored and stored[field][0] == asset.key:
+                    data[field] = stored[field][1]
+                else:
+                    data[field] = _IMAGE_NOT_SAVED
+            _cache_restore_entry(after.id, "guild", data)
+
+        # den neuen Stand sichern – auch nach dem eigenen Restore, sonst fehlt beim nächsten Angriff die Sicherung.
+        # Ein Bild des Angreifers ersetzt so zwar die Sicherung, das gute steckt aber schon im Restore-Cache.
+        if images:
+            shield_assets.refresh_in_background(after, images, stored)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
@@ -655,6 +814,8 @@ class Shield(commands.Cog):
         # legitimer Mods, damit ein Restore wegen eines anderen Akteurs sie nicht zurücknimmt
         if entry.action in _RESTORE_ACTIONS and entry.target is not None:
             _restore_actors[(guild.id, entry.target.id)] = (user.id, time.monotonic())
+        if entry.action == discord.AuditLogAction.guild_update and _touches_guild_identity(entry.after):
+            _assign_guild_actor(guild.id, user.id)
 
         # Der Serverbesitzer ist nicht bestrafbar → gar nicht erst bewerten
         if user.id == guild.owner_id:
@@ -735,8 +896,8 @@ class Shield(commands.Cog):
         if entries:
             restore_results = await _restore_from_cache(guild, entries)
             log.info(
-                "[SHIELD] Restore (Vorwarnung) auf %s: %s Rollen, %s Channels wiederhergestellt.",
-                guild.name, restore_results["roles"], restore_results["channels"],
+                "[SHIELD] Restore (Vorwarnung) auf %s: %s Rollen, %s Channels, Server %s wiederhergestellt.",
+                guild.name, restore_results["roles"], restore_results["channels"], restore_results["guild"] or "-",
             )
 
         lang = await get_lang(guild.id)
@@ -819,8 +980,9 @@ class Shield(commands.Cog):
         if cached_entries:
             restore_results = await _restore_from_cache(guild, cached_entries)
             log.info(
-                "[SHIELD] Restore auf %s: %s Rollen, %s Channels, %s Bans wiederhergestellt.",
+                "[SHIELD] Restore auf %s: %s Rollen, %s Channels, %s Bans, Server %s wiederhergestellt.",
                 guild.name, restore_results["roles"], restore_results["channels"], restore_results["bans"],
+                restore_results["guild"] or "-",
             )
 
         invites_paused = await _pause_all_invites(guild)

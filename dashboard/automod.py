@@ -4,7 +4,7 @@ import discord
 from .registry import register_action, DashCtx, DashboardError, InvalidRequest
 from database import db_automod, db_honeypot
 from cogs.utils import get_lang
-from systems import automod_escalation, automod_links, automod_rules, shield_whitelist
+from systems import automod_escalation, automod_links, automod_rules, shield_assets, shield_whitelist
 from systems import honeypot as hp_system
 from systems.hierarchy import issue_text
 
@@ -208,6 +208,8 @@ async def toggle_shield(ctx: DashCtx) -> dict:
     if current and not shield_whitelist.is_owner(ctx.guild, ctx.actor):
         raise DashboardError("dash_err_shield_owner_only")
     new_status = await db_automod.set_antinuke(guild_id, not current)
+    if new_status:
+        shield_assets.refresh_in_background(ctx.guild)   # Icon/Banner sichern, bevor jemand sie ändert
     return {"shield_enabled": bool(new_status)}
 
 

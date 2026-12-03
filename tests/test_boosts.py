@@ -1,9 +1,11 @@
 """Boost-Nachricht beim Server-Boost (cogs/boosts.py)."""
+import discord
 import pytest
 
 from cogs.boosts import Boosts
 from database import db_settings
 from tests.conftest import query, run
+from tests.fakes import FakeMember, FakeMessage
 
 
 @pytest.fixture
@@ -35,3 +37,65 @@ async def test_standard_ist_aus(boost):
     db_settings._settings_cache.clear()
     await boost.cog._handle_boost(boost.member)
     assert boost.boosts.messages == {}
+
+
+# ── Mehrfach-Boosts: premium_since + Discords Boost-Systemnachricht ──────────────────────────────
+
+def system_message(guild, member, kind=discord.MessageType.premium_guild_subscription) -> FakeMessage:
+    message = FakeMessage(guild.boosts, member, content="")
+    message.type = kind
+    return message
+
+
+async def first_boost_update(guild, member):
+    before = FakeMember(guild, member.name, [], id=member.id)
+    before.premium_since = None
+    member.premium_since = discord.utils.utcnow()
+    await guild.cog.on_member_update(before, member)
+
+
+@pytest.fixture
+def aktiv(boost):
+    run(db_settings.set_module(boost.id, "boosts", True))
+    boost.member.premium_since = None
+    return boost
+
+
+@pytest.mark.parametrize("systemnachricht_zuerst", [False, True])
+async def test_erster_boost_nur_eine_nachricht(aktiv, systemnachricht_zuerst):
+    """Beim ersten Boost kommen beide Signale, in beliebiger Reihenfolge."""
+    if systemnachricht_zuerst:
+        await aktiv.cog.on_message(system_message(aktiv, aktiv.member))
+        await first_boost_update(aktiv, aktiv.member)
+    else:
+        await first_boost_update(aktiv, aktiv.member)
+        await aktiv.cog.on_message(system_message(aktiv, aktiv.member))
+    assert len(aktiv.boosts.messages) == 1
+
+
+async def test_weiterer_boost_derselben_person(aktiv):
+    """Boostet jemand noch einmal, bleibt premium_since gleich — nur die Systemnachricht kommt."""
+    await first_boost_update(aktiv, aktiv.member)
+    await aktiv.cog.on_message(system_message(aktiv, aktiv.member))
+    aktiv.cog._recent.clear()   # später: das Zeitfenster für den ersten Boost ist vorbei
+    await aktiv.cog.on_message(system_message(aktiv, aktiv.member, discord.MessageType.premium_guild_tier_1))
+    assert len(aktiv.boosts.messages) == 2
+
+
+async def test_zwei_boosts_auf_einmal(aktiv):
+    """Zwei Boosts gleichzeitig: einmal premium_since, zweimal die Systemnachricht → zwei Nachrichten."""
+    await first_boost_update(aktiv, aktiv.member)
+    await aktiv.cog.on_message(system_message(aktiv, aktiv.member))
+    await aktiv.cog.on_message(system_message(aktiv, aktiv.member))
+    assert len(aktiv.boosts.messages) == 2
+
+
+async def test_ohne_systemnachricht_wie_bisher(aktiv):
+    """Hat der Server Discords Boost-Nachrichten abgeschaltet, zählt weiter premium_since."""
+    await first_boost_update(aktiv, aktiv.member)
+    assert len(aktiv.boosts.messages) == 1
+
+
+async def test_normale_nachrichten_zaehlen_nicht(aktiv):
+    await aktiv.cog.on_message(FakeMessage(aktiv.boosts, aktiv.member, content="hallo"))
+    assert aktiv.boosts.messages == {}

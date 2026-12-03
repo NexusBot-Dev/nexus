@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from dataclasses import dataclass
 
@@ -332,6 +333,11 @@ class ScheduleCustomModal(NexusModal):
         except stream_schedule.ScheduleError as e:
             if e.reason == "premium":   # Premium inzwischen abgelaufen
                 premium_lost = True
+            elif e.reason == "blocked":
+                problems.append(self.lang.get(
+                    "sched_custom_blocked",
+                    "Custom texts and images are blocked for this server because of a rule violation.",
+                ))
             elif e.reason == "text_too_long":
                 problems.append(self.lang.get("sched_custom_err_text_too_long", "The text is too long — at most {max} characters.")
                                 .format(max=e.params["max"]))
@@ -877,9 +883,19 @@ class StreamAlerts(commands.Cog):
 
     async def cog_load(self):
         self.finish_streams_loop.start()
+        self._backfill_task = asyncio.create_task(self._add_missing_update_subscriptions())
 
     async def cog_unload(self):
         self.finish_streams_loop.cancel()
+        self._backfill_task.cancel()
+
+    async def _add_missing_update_subscriptions(self):
+        """Einmal nach dem Start: Titel-/Kategorie-Abos für Streamer nachrüsten, die noch keins haben."""
+        await self.bot.wait_until_ready()
+        try:
+            await alert_service.add_missing_update_subscriptions()
+        except Exception:
+            log.exception("Nachrüsten der Titel-/Kategorie-Abos fehlgeschlagen.")
 
     @tasks.loop(seconds=30)
     async def finish_streams_loop(self):

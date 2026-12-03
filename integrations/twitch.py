@@ -1,9 +1,9 @@
-import discord
 import logging
 from database.db_stream_alerts import get_monitored_channel, get_subscriptions_for_channel
 from database import db_stream_alerts
 from discord.ext import commands
 from systems.alert_dispatch import dispatch_alerts, stream_came_back, stream_went_offline
+from systems import live_embed, live_updates
 from systems.twitch_api import get_stream_by_user_id
 
 log = logging.getLogger(__name__)
@@ -26,8 +26,20 @@ class Twitch(commands.Cog):
             )
             return
 
-        if event_type != "stream.online":
+        if event_type == "channel.update":
+            event = data["event"]
+            await live_updates.metadata_changed(
+                self.bot, "twitch", channel["id"], broadcaster_name,
+                title=event.get("title"),
+                category_id=event.get("category_id") or None,     # ohne Kategorie: leerer Text
+                category_name=event.get("category_name") or None,
+            )
+            return
+        if event_type == "stream.offline":
             await stream_went_offline(channel["id"])
+            return
+        if event_type != "stream.online":
+            log.warning("Twitch: unbekanntes Event %s für %s ignoriert.", event_type, broadcaster_name)
             return
         if await stream_came_back(channel["id"]):
             log.info("Twitch: %s ist innerhalb der Schonfrist wieder live — kein neuer Alert.", broadcaster_name)
@@ -40,6 +52,9 @@ class Twitch(commands.Cog):
         except Exception:
             log.exception("Stream-Details-Abruf für %s fehlgeschlagen — Alert ohne Zusatzinfos.", broadcaster_name)
 
+        stream = stream_state(broadcaster_login, stream_details)
+        await live_embed.remember(channel["id"], stream)
+
         subs = await get_subscriptions_for_channel(channel["id"])
         await dispatch_alerts(
             self.bot,
@@ -47,32 +62,23 @@ class Twitch(commands.Cog):
             subs=subs,
             is_live=True,
             streamer_name=broadcaster_name,
-            build_live_embed=lambda lang: self._build_live_embed(
-                lang, broadcaster_name, broadcaster_login, stream_details
-            ),
-            stream_url=f"https://twitch.tv/{broadcaster_login}",
+            build_live_embed=lambda lang: live_embed.build_live_embed(lang, "twitch", broadcaster_name, stream),
+            stream_url=stream["url"],
         )
 
-    @staticmethod
-    def _build_live_embed(lang: dict, streamer_name: str, streamer_login: str, stream_details: dict | None) -> discord.Embed:
-        embed = discord.Embed(
-            title=lang.get("stream_live_title", "🔴 {streamer} is now live!").format(streamer=streamer_name),
-            url=f"https://twitch.tv/{streamer_login}",
-            color=discord.Color.purple(),
-        )
-        if stream_details:
-            if stream_details.get("title"):
-                embed.description = stream_details["title"]
-            if stream_details.get("game_name"):
-                embed.add_field(
-                    name=lang.get("stream_category", "🎮 Category"),
-                    value=stream_details["game_name"],
-                    inline=True,
-                )
-            thumb = stream_details.get("thumbnail_url", "")
-            if thumb:
-                embed.set_image(url=thumb.replace("{width}", "1280").replace("{height}", "720"))
-        return embed
+
+def stream_state(login: str, details: dict | None) -> dict:
+    """Stand für live_streams aus Twitchs Stream-Daten (helix/streams). Ohne Daten: nur der Link."""
+    details = details or {}
+    thumb = details.get("thumbnail_url") or ""
+    return {
+        "url": f"https://twitch.tv/{login}",
+        "title": details.get("title"),
+        "category_id": details.get("game_id"),
+        "category_name": details.get("game_name"),
+        "image_url": thumb.replace("{width}", "1280").replace("{height}", "720") or None,
+    }
+
 
 async def setup(bot):
     await bot.add_cog(Twitch(bot))

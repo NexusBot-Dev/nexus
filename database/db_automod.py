@@ -1,3 +1,4 @@
+import base64
 import json
 from datetime import datetime
 from typing import NamedTuple
@@ -43,6 +44,9 @@ async def set_antinuke(guild_id: int, status: bool) -> int:
                 "UPDATE guild_settings SET antinuke = %s WHERE guild_id = %s",
                 (val, guild_id),
             )
+
+    if not val:
+        await delete_shield_assets(guild_id)   # gesicherte Server-Bilder braucht nur ein aktives Shield
 
     # Cache direkt nach dem erfolgreichen UPDATE mit dem neuen Int-Wert belegen
     _antinuke_cache[guild_id] = val
@@ -191,6 +195,62 @@ async def remove_shield_whitelist(guild_id: int, target_ids: list[int]) -> None:
                     (guild_id, *target_ids),
                 )
     _whitelist_cache.pop(guild_id, None)
+
+
+# ─── Shield: gesicherte Server-Bilder (systems/shield_assets.py) ────────────
+
+async def get_antinuke_guilds() -> list[int]:
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT guild_id FROM guild_settings WHERE antinuke = 1")
+            return [row[0] for row in await cur.fetchall()]
+
+
+async def get_shield_assets(guild_id: int) -> dict[str, tuple[str, bytes]]:
+    """{"icon": (Bild-Kennung, Bild), "banner": …} — nur, was gesichert ist."""
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT kind, asset_key, image FROM shield_guild_assets WHERE guild_id = %s", (guild_id,))
+            return {kind: (key, bytes(image)) for kind, key, image in await cur.fetchall()}
+
+
+async def get_shield_asset_keys(guild_ids: list[int]) -> dict[int, dict[str, str]]:
+    """Nur die Kennungen, ohne die Bilder — zum Abgleich beim Start."""
+    if not guild_ids:
+        return {}
+    placeholders = ", ".join(["%s"] * len(guild_ids))
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                f"SELECT guild_id, kind, asset_key FROM shield_guild_assets WHERE guild_id IN ({placeholders})",
+                tuple(guild_ids),
+            )
+            rows = await cur.fetchall()
+    keys: dict[int, dict[str, str]] = {}
+    for guild_id, kind, key in rows:
+        keys.setdefault(guild_id, {})[kind] = key
+    return keys
+
+
+async def set_shield_asset(guild_id: int, kind: str, asset_key: str, image: bytes) -> None:
+    # Als Base64-Text übergeben: aiomysql 0.3 kann mit PyMySQL 2 keine Bytes-Parameter mehr escapen
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                """INSERT INTO shield_guild_assets (guild_id, kind, asset_key, image) VALUES (%s, %s, %s, FROM_BASE64(%s))
+                   ON DUPLICATE KEY UPDATE asset_key = VALUES(asset_key), image = VALUES(image), updated_at = current_timestamp()""",
+                (guild_id, kind, asset_key, base64.b64encode(image).decode("ascii")),
+            )
+
+
+async def delete_shield_assets(guild_id: int, kinds: tuple[str, ...] = ("icon", "banner")) -> None:
+    placeholders = ", ".join(["%s"] * len(kinds))
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                f"DELETE FROM shield_guild_assets WHERE guild_id = %s AND kind IN ({placeholders})",
+                (guild_id, *kinds),
+            )
 
 
 # ─── Eskalation (systems/automod_escalation.py) ─────────────────────────────

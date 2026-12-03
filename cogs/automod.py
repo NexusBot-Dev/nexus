@@ -9,7 +9,7 @@ from database import db_automod
 from database import db_honeypot
 from cogs.utils import get_lang, module_required
 from systems import honeypot as hp_system
-from systems import automod_escalation, automod_rules, automod_log, automod_links, shield_prompts, shield_whitelist
+from systems import automod_escalation, automod_rules, automod_log, automod_links, shield_assets, shield_prompts, shield_whitelist
 from config import DASHBOARD_URL, NEXUS_COLOR
 from emojis import NexusEmojis
 from systems.ui import NexusView, NexusModal, error_msg, with_emoji
@@ -250,6 +250,8 @@ class AutoModView(NexusView):
             return
         await db_automod.set_antinuke(self.guild.id, not current)
         log.info("Anti-Nuke Shield für %s auf %s gesetzt.", self.guild.name, not current)
+        if not current:
+            shield_assets.refresh_in_background(self.guild)   # Icon/Banner sichern, bevor jemand sie ändert
         await self.refresh(interaction)
         if current:
             return

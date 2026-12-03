@@ -7,7 +7,7 @@ import base64
 import asyncio
 from aiohttp import web
 from discord.ext import commands
-from config import TWITCH_WEBHOOK_SECRET, DASHBOARD_TOKEN, KICK_PUBLIC_KEY
+from config import APPLICATION_ID, TWITCH_WEBHOOK_SECRET, DASHBOARD_TOKEN, KICK_PUBLIC_KEY, TOPGG_WEBHOOK_SECRET
 from datetime import datetime, timedelta, UTC
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
@@ -15,6 +15,7 @@ from cryptography.exceptions import InvalidSignature
 from dashboard.dashboard_auth import dashboard_auth_middleware
 from dashboard.registry import DashboardError, InvalidRequest, get_handler
 from dashboard import settings as dashboard_settings
+from database import db_votes
 from collections import OrderedDict
 
 MAX_MESSAGE_AGE = timedelta(minutes=10)
@@ -32,6 +33,11 @@ KICK_MESSAGE_SIGNATURE_HEADER = "Kick-Event-Signature"
 
 KICK_PUBLIC_KEY_URL = "https://api.kick.com/public/v1/public-key"
 
+# top.gg Webhooks v1 (docs.top.gg/webhooks): HMAC-SHA256 über "{t}.{body}", Header "t={unix},v1={hex}"
+TOPGG_SIGNATURE_HEADER = "x-topgg-signature"
+TOPGG_MAX_AGE_SECONDS  = 300
+TOPGG_VOTE_DURATION    = timedelta(hours=12)   # so lange gilt ein Vote; webhook.test liefert keinen Ablauf
+
 log = logging.getLogger(__name__)
 logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
 
@@ -44,6 +50,39 @@ def _timestamp_valid(timestamp: str) -> bool:
         return False
     diff = (datetime.now(UTC) - msg_time).total_seconds()
     return -60 <= diff <= MAX_MESSAGE_AGE.total_seconds()
+
+def _topgg_signature_valid(header: str, body: bytes, secret: str, now: float) -> bool:
+    if not secret:
+        return False
+    parts = dict(part.split("=", 1) for part in header.split(",") if "=" in part)
+    timestamp, signature = parts.get("t", ""), parts.get("v1", "")
+    if not timestamp.isdigit() or not signature or abs(now - int(timestamp)) > TOPGG_MAX_AGE_SECONDS:
+        return False
+    expected = hmac.new(secret.encode(), f"{timestamp}.".encode() + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+def _topgg_vote(data: dict, now: datetime) -> tuple[int, datetime] | None:
+    """(Discord-ID des Voters, gültig bis — UTC, naiv) aus vote.create bzw. webhook.test; None, wenn der Vote
+    nicht für Nexus ist oder Felder fehlen. Der Test aus dem top.gg-Dashboard zählt wie ein echter Vote."""
+    if data.get("type") not in ("vote.create", "webhook.test"):
+        return None
+    payload = data.get("data") or {}
+    project = payload.get("project") or {}
+    if project.get("type") != "bot" or str(project.get("platform_id")) != str(APPLICATION_ID):
+        return None
+    user_id = str((payload.get("user") or {}).get("platform_id", ""))
+    if not user_id.isdigit():
+        return None
+    expires_at = now + TOPGG_VOTE_DURATION
+    if raw := payload.get("expires_at"):
+        try:
+            parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            return None
+        expires_at = min(parsed, now + 2 * TOPGG_VOTE_DURATION)   # Ausreißer begrenzen
+    return int(user_id), expires_at.astimezone(UTC).replace(tzinfo=None)
 
 class WebhookServer(commands.Cog):
     def __init__(self, bot):
@@ -62,6 +101,9 @@ class WebhookServer(commands.Cog):
             log.exception("KICK_PUBLIC_KEY ungültig, wird beim ersten Webhook nachgeladen.")
             self._kick_public_key = None
 
+        self.app.router.add_post("/webhooks/topgg", self.handle_topgg)
+        self.topgg_secret = TOPGG_WEBHOOK_SECRET
+
         self.app.router.add_post("/api/dashboard/module/{module}/{action}", self.handle_module_action)
         self.app.router.add_post("/api/dashboard/settings", self.handle_settings_update)
         self.app.router.add_get("/api/dashboard/health", self.handle_dashboard_health)
@@ -76,6 +118,8 @@ class WebhookServer(commands.Cog):
             log.warning("DASHBOARD_TOKEN ist leer oder kürzer als 32 Zeichen — Dashboard-API ist gesperrt bzw. schwach geschützt.")
         if not TWITCH_WEBHOOK_SECRET:
             log.warning("TWITCH_WEBHOOK_SECRET ist leer — Twitch-Webhooks werden abgelehnt.")
+        if not TOPGG_WEBHOOK_SECRET:
+            log.warning("TOPGG_WEBHOOK_SECRET ist leer — top.gg-Votes werden abgelehnt.")
 
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
@@ -312,6 +356,37 @@ class WebhookServer(commands.Cog):
             except Exception:
                 log.exception("Fehler bei der Verarbeitung im Twitch-Modul")
 
+    async def handle_topgg(self, request: web.Request) -> web.Response:
+        """Vote auf top.gg. Direkt gespeichert statt im Hintergrund: schlägt die DB fehl, antwortet der Bot mit 500
+        und top.gg stellt erneut zu. Doppelte Zustellungen schaden nicht (ein Eintrag pro User)."""
+        body = await request.read()
+        if not _topgg_signature_valid(request.headers.get(TOPGG_SIGNATURE_HEADER, ""), body, self.topgg_secret,
+                                      datetime.now(UTC).timestamp()):
+            log.warning("top.gg-Webhook: ungültige Signatur, Request abgelehnt.")
+            return web.Response(status=403)
+
+        try:
+            data = json.loads(body)
+        except json.JSONDecodeError:
+            return web.Response(status=400, text="Invalid JSON")
+        if not isinstance(data, dict):
+            return web.Response(status=400, text="Invalid JSON")
+
+        vote = _topgg_vote(data, datetime.now(UTC))
+        if vote is None:
+            log.warning("top.gg-Webhook: Ereignis '%s' nicht verwertbar, ignoriert.", data.get("type"))
+            return web.Response(status=200)
+
+        user_id, expires_at = vote
+        try:
+            await db_votes.record_vote(user_id, expires_at)
+        except Exception:
+            log.exception("top.gg-Vote von %s konnte nicht gespeichert werden.", user_id)
+            return web.Response(status=500)
+        log.info("[TOPGG] %s von %s (gültig bis %s UTC).",
+                 "Test-Vote" if data["type"] == "webhook.test" else "Vote", user_id, expires_at.strftime("%d.%m. %H:%M"))
+        return web.Response(status=200)
+
     async def handle_kick(self, request: web.Request) -> web.Response:
         body = await request.read()
 
@@ -333,16 +408,22 @@ class WebhookServer(commands.Cog):
         if msg_type == "livestream.status.updated":
             self._spawn(self._execute_kick(data))
             return web.Response(status=200)
+        if msg_type == "livestream.metadata.updated":
+            self._spawn(self._execute_kick(data, metadata=True))
+            return web.Response(status=200)
 
         log.warning("Kick-Webhook: unbekannter Event-Type '%s'.", msg_type)
         return web.Response(status=200)
 
-    async def _execute_kick(self, data: dict):
+    async def _execute_kick(self, data: dict, *, metadata: bool = False):
         async with self._notification_slots:
             try:
                 kick_cog = self.bot.get_cog("Kick")
                 if kick_cog:
-                    await kick_cog.kick_process_notification(data)
+                    if metadata:
+                        await kick_cog.kick_process_metadata(data)
+                    else:
+                        await kick_cog.kick_process_notification(data)
                 else:
                     log.error("Kick-Cog ist nicht geladen! Notification abgebrochen.")
             except Exception:

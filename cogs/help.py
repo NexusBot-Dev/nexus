@@ -5,7 +5,7 @@ from discord import app_commands
 from discord.ext import commands
 from database import db_settings
 from emojis import NexusEmojis
-from config import NEXUS_FOOTER, SUPPORT_INVITE_URL
+from config import NEXUS_FOOTER, SUPPORT_INVITE_URL, TOPGG_VOTE_URL
 from translations import LOCALE_MAP
 from cogs.utils import get_user_lang
 from systems.ui import NexusView, with_emoji
@@ -70,6 +70,13 @@ MODULE_INFO = {
         "commands": {
             "welcome_message": "help_cmd_welcome_message",
             "goodbye":         "help_cmd_goodbye",
+        }
+    },
+    "Auto Roles": {
+        "emoji": "🏷️",
+        "name_key": "help_mod_auto_roles",
+        "commands": {
+            "autorole": "help_cmd_autorole",
         }
     },
     "Embeds": {
@@ -328,7 +335,15 @@ class Help(commands.Cog):
             inline=True,
         )
         embed.set_footer(text=NEXUS_FOOTER)
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        # Dezente Bitte um einen Vote: nur hier, nur für den, der /info aufruft
+        view = discord.ui.View()
+        view.add_item(discord.ui.Button(
+            label=lang.get("info_vote", "Vote on top.gg"),
+            emoji="⭐",
+            style=discord.ButtonStyle.link,
+            url=TOPGG_VOTE_URL,
+        ))
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
 async def setup(bot):
     await bot.add_cog(Help(bot))

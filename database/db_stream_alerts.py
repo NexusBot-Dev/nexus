@@ -203,13 +203,35 @@ async def count_subscriptions_for_guild(guild_id: int, platform: str) -> int:
             row = await cur.fetchone()
             return row[0]
 
-async def set_eventsub_ids(monitored_channel_id: int, online_id: str, offline_id: str):
+async def set_eventsub_ids(monitored_channel_id: int, online_id: str, offline_id: str, update_id: str | None = None):
+    """update_id: Abo für Titel-/Kategorie-Änderungen (Twitch channel.update, Kick livestream.metadata.updated)."""
     async with db.pool.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute(
-                "UPDATE monitored_channels SET eventsub_online_id = %s, eventsub_offline_id = %s WHERE id = %s",
-                (online_id, offline_id, monitored_channel_id),
+                """UPDATE monitored_channels SET eventsub_online_id = %s, eventsub_offline_id = %s, eventsub_update_id = %s
+                   WHERE id = %s""",
+                (online_id, offline_id, update_id, monitored_channel_id),
             )
+
+async def set_update_subscription(monitored_channel_id: int, update_id: str):
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "UPDATE monitored_channels SET eventsub_update_id = %s WHERE id = %s",
+                (update_id, monitored_channel_id),
+            )
+
+async def get_channels_without_update_subscription(platforms: tuple[str, ...]) -> list[dict]:
+    """Streamer, die vor den Titel-/Kategorie-Abos eingerichtet wurden — werden beim Start nachgerüstet."""
+    placeholders = ", ".join(["%s"] * len(platforms))
+    async with db.pool.acquire() as conn:
+        async with conn.cursor(aiomysql.DictCursor) as cur:
+            await cur.execute(
+                f"""SELECT id, platform, platform_channel_id, streamer_name FROM monitored_channels
+                    WHERE eventsub_update_id IS NULL AND platform IN ({placeholders}) ORDER BY id""",
+                platforms,
+            )
+            return list(await cur.fetchall())
 
 async def is_subscription_active(guild_id: int, platform: str, monitored_channel_id: int, limit: int) -> bool:
     """FIFO: die ältesten Abos einer Plattform (nach created_at) gelten als aktiv, bis zum Limit.

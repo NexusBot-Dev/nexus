@@ -132,4 +132,7 @@ COMMANDS: dict[str, str] = {
 
     # ─── Giveaway Commands ──────────────────────────────────────────
     "cmd_giveaways_desc": "Abre el panel de sorteos para crear o cancelar",
+
+    # ─── Auto-Rollen ─────────────────────────────────────────────────
+    "cmd_autorole_desc": "Definir roles automáticos para nuevos miembros y bots",
 }

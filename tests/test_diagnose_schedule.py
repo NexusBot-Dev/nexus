@@ -28,8 +28,8 @@ async def test_abgleich_an_ohne_recht_meldet_dashboard_und_diagnose(dash, bot, g
     await follow(guild)
     ohne_events_recht(guild)
 
-    issue = {"section": "alerts", "severity": "error", "text": t("diag_schedule_missing_perm")}
-    assert issue in await health(dash)
+    issue = {"section": "alerts", "severity": "error", "text": t("diag_schedule_missing_perm"), "dismissed": False}
+    assert issue in [{k: v for k, v in i.items() if k != "key"} for i in await health(dash)]
 
     fields = {f.name: f.value for f in (await diagnose_embed(bot, guild)).fields}
     alerts = fields[f"{NexusEmojis.Modules.BROADCAST} {t('diag_section_alerts')}"]

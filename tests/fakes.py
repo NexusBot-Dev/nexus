@@ -89,6 +89,7 @@ class FakeAsset:
 
     def __init__(self, url: str, *, image: bytes | None = None, fail: bool = False):
         self.url, self.image, self.fail = url, image, fail
+        self.key = url.partition("?")[0].rsplit("/", 1)[-1].rsplit(".", 1)[0]   # Bild-Kennung (Hash) wie Asset.key
         self.reads: list[str] = []   # URLs, die gelesen wurden
 
     def _replace(self, url: str) -> "FakeAsset":
@@ -115,6 +116,8 @@ class FakeAsset:
 
 
 class FakeMember:
+    pending = False   # True: hat die Regeln (Onboarding / Mitgliedschafts-Screening) noch nicht akzeptiert
+
     def __init__(self, guild, name: str, roles: list[FakeRole], *, bot: bool = False, id: int | None = None):
         self.id = id or next_id()
         self.guild = guild
@@ -150,6 +153,23 @@ class FakeMember:
         self.timed_out_until = until
         self.guild.calls.append(("member.timeout", self.id, until))
 
+    async def add_roles(self, *roles, reason=None, atomic=True):
+        """Wie discord.Member.add_roles: nur mit 'Rollen verwalten' und nur Rollen unter der Bot-Rolle."""
+        if self.id not in self.guild.members_by_id:
+            raise not_found(10007)
+        if not self.guild.me.guild_permissions.manage_roles or any(r >= self.guild.me.top_role for r in roles):
+            raise forbidden(50013)
+        self.roles += [r for r in roles if r not in self.roles]
+        self.guild.calls.append(("member.add_roles", self.id, [r.id for r in roles], reason))
+
+    async def edit(self, *, roles=None, reason=None, **kwargs):
+        """Wie discord.Member.edit(roles=…): ersetzt alle Rollen; nur unterhalb der Bot-Rolle."""
+        if roles is not None:
+            if not self.guild.me.guild_permissions.manage_roles or self.top_role >= self.guild.me.top_role:
+                raise forbidden(50013)
+            self.roles = [self.guild.default_role, *roles]
+            self.guild.calls.append(("member.edit_roles", self.id, [r.id for r in roles]))
+
     async def send(self, content=None, *, embed=None, **kwargs):
         """DM — dms_closed: der User hat DMs vom Server abgeschaltet."""
         if getattr(self, "dms_closed", False):
@@ -161,6 +181,8 @@ class FakeMember:
 
 
 class FakeMessage:
+    type = discord.MessageType.default   # z. B. MessageType.premium_guild_subscription für Discords Boost-Nachricht
+
     def __init__(self, channel, author, *, content=None, embeds=None, id: int | None = None):
         self.id = id or message_id()
         self.channel = channel
@@ -170,6 +192,10 @@ class FakeMessage:
         self.embeds = list(embeds or [])
         self.reactions: list[str] = []   # Emojis, die der Bot unter die Nachricht gesetzt hat
         self.view = None
+
+    @property
+    def jump_url(self):
+        return f"https://discord.com/channels/{self.guild.id}/{self.channel.id}/{self.id}"
 
     async def edit(self, **kwargs):
         if self.id not in self.channel.messages:
@@ -371,6 +397,11 @@ class FakeGuild(discord.Guild):
         self.events_by_id: dict[int, FakeScheduledEvent] = {}
         self.max_events = 100   # Discord: höchstens 100 geplante oder laufende Events pro Server
 
+    # Server-Bilder (discord.Guild.icon/banner sind Properties über Gateway-Daten): FakeAsset oder None
+    icon = None
+    banner = None
+    features: list[str] = []   # z. B. ["BANNER"] ab Boost-Stufe 2
+
     # Mitgliederliste vollständig geladen (discord.Guild.chunked rechnet mit Gateway-Daten)
     chunked = True
 
@@ -533,6 +564,44 @@ class FakeGuild(discord.Guild):
         event = FakeScheduledEvent(self, name=name, start_time=start_time, end_time=end_time, **kwargs)
         self.events_by_id[event.id] = event
         return event
+
+    async def create_role(self, *, name: str, color=None, permissions=None, hoist: bool = False,
+                          mentionable: bool = False, reason=None) -> FakeRole:
+        """Wie Discord: die neue Rolle landet ganz unten (Position 1), darüber muss man sie erst schieben."""
+        if not self.me.guild_permissions.manage_roles:
+            raise forbidden()
+        role = FakeRole(self, name, 1, permissions)
+        role.color = color or discord.Color.default()
+        role.hoist, role.mentionable = hoist, mentionable
+        self.role_list.append(role)
+        self.calls.append(("guild.create_role", role.id, name))
+        return role
+
+    async def edit_role_positions(self, positions: dict, *, reason=None):
+        """Ein Aufruf für mehrere Rollen. Discord lehnt alles ab, sobald eine Rolle nicht unter den Bot darf."""
+        if not self.me.guild_permissions.manage_roles:
+            raise forbidden()
+        if any(position >= self.me.top_role.position for position in positions.values()):
+            raise forbidden(50013)
+        for role, position in positions.items():
+            role.position = position
+        self.calls.append(("guild.edit_role_positions", {role.id: pos for role, pos in positions.items()}))
+
+    async def edit(self, *, reason=None, **fields):
+        """Wie discord.Guild.edit für Name/Icon/Banner: Bilder kommen als Bytes (None = entfernen)."""
+        if not self.me.guild_permissions.manage_guild:
+            raise forbidden()
+        if fields.get("banner") is not None and "BANNER" not in self.features:
+            raise bad_request(50035, "Invalid Form Body")
+        if "name" in fields:
+            self.name = fields["name"]
+        for field in ("icon", "banner"):
+            if field in fields:
+                image = fields[field]
+                # Discord vergibt für jedes hochgeladene Bild eine neue Kennung
+                setattr(self, field, None if image is None else FakeAsset(f"https://cdn.discordapp.com/{field}s/{self.id}/neu{next_id()}.png", image=image))
+        self.calls.append(("guild.edit", fields))
+        return self
 
     def add_role(self, name: str, position: int, **permissions) -> FakeRole:
         """Für den Testaufbau: eine Rolle anlegen (Position 1 = ganz unten, Bot steht auf 8, Admin auf 10)."""
