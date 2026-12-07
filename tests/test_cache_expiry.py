@@ -24,7 +24,7 @@ class Clock:
 
 @pytest.mark.parametrize("module, cache_name, read, value", [
     (db_settings, "_settings_cache", db_settings.get_guild, {"guild_id": 1, "modules": {"levels": True}}),
-    (db_levels, "_levels_settings_cache", db_levels.get_levels_settings, {"guild_id": 1, "currency_name": "Coins"}),
+    (db_levels, "_levels_settings_cache", db_levels.get_levels_settings, {"guild_id": 1, "cooldown": 30}),
     (db_automod, "_antinuke_cache", db_automod.get_antinuke, 1),
     (premium, "_premium_cache", premium.is_premium, True),
 ])

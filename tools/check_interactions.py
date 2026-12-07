@@ -88,6 +88,17 @@ def starts_with_defer(fn: ast.AsyncFunctionDef) -> ast.Call | None:
     return None
 
 
+def defers_first(fn: ast.AsyncFunctionDef) -> bool:
+    """Erste Anweisung (nach einem Docstring) ist ein awaitetes interaction.response.defer()."""
+    body = fn.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+        body = body[1:]
+    if not body or not (isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Await)):
+        return False
+    iname = interaction_param(fn)
+    return bool(iname) and isinstance(body[0].value.value, ast.Call) and is_response_call(body[0].value.value, iname) == "defer"
+
+
 # ─── Alle async-Funktionen einlesen ──────────────────────────────────────────
 functions: dict[str, list[tuple[pathlib.Path, ast.ClassDef | None, ast.AsyncFunctionDef, list[str]]]] = {}
 handlers = []
@@ -158,12 +169,17 @@ def api_calls_before_response(fn: ast.AsyncFunctionDef, path: pathlib.Path, dept
                 if DISCORD_API.search(code) and not code.startswith("db_"):
                     found.append(f"{path.name}:{node.lineno} {code[:80]}")
                 if name in functions and not code.startswith("db_"):
-                    for (p2, _c, helper, _l) in resolve(name, path):
+                    helpers = resolve(name, path)
+                    for (p2, _c, helper, _l) in helpers:
                         if passes_interaction(call, iname):
                             sub, _ = api_calls_before_response(helper, p2, depth + 1, seen)
                         else:
                             sub = all_api_calls(helper, p2, depth + 1, seen)
                         found.extend(f"über {name}(): {x}" for x in sub)
+                    # Hilfsfunktion, die als Erstes defer() aufruft (z. B. _owner_only): danach ist geantwortet
+                    if helpers and passes_interaction(call, iname) and all(defers_first(h) for (_p, _c, h, _l) in helpers):
+                        answered = True
+                        return
             self.generic_visit(node)
 
         def visit_FunctionDef(self, node):   # verschachtelte Funktionen laufen später

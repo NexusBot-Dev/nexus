@@ -1,6 +1,9 @@
 """AutoMod-Regeln in Discord (systems/automod_rules.py): Erkennung an der Ersteller-ID, neutrale
 Namen, rückwirkendes Umbenennen und Pausieren beim Ausschalten des Moduls."""
+import asyncio
+
 import discord
+import pytest
 
 from cogs.utils import toggle_module
 from dashboard import registry
@@ -134,3 +137,34 @@ async def test_wortfilter_discord_lehnt_ab(dash, guild, monkeypatch):
         raise bad_request(50035, "Invalid Form Body")
     monkeypatch.setattr(rule, "edit", ablehnen)
     assert await dash.error("automod", "set-keywords", {"keywords": ["neu"]}) == t("dash_err_discord_rejected")
+
+
+def slow_fetch(guild, monkeypatch):
+    """Wie bei Discord: Zwischen Abrufen der Regelliste und Antwort vergeht Zeit, in der ein zweiter Klick läuft."""
+    original = guild.fetch_automod_rules
+
+    async def fetch():
+        rules = await original()
+        await asyncio.sleep(0.05)
+        return rules
+    monkeypatch.setattr(guild, "fetch_automod_rules", fetch)
+
+
+# ── Umschalten im Dashboard: ein Abruf, nacheinander je Server ──────────────────────────────────
+
+@pytest.mark.parametrize("existing", [None, False, True])
+async def test_dashboard_umschalten_ein_abruf(dash, guild, existing):
+    if existing is not None:
+        guild.add_automod_rule("Spamschutz", SPAM, enabled=existing)
+    before = guild.automod_fetches
+    data = await dash.ok("automod", "toggle-rule", {"rule_key": "spam"})
+    assert guild.automod_fetches - before == 1
+    assert data["enabled"] is (existing is not True)
+
+
+async def test_dashboard_doppelklick_legt_nur_eine_regel_an(dash, guild, monkeypatch):
+    slow_fetch(guild, monkeypatch)
+    results = await asyncio.gather(*(dash.ok("automod", "toggle-rule", {"rule_key": "spam"}) for _ in range(2)))
+    # Nacheinander: erst angelegt, dann wieder aus — keine zweite Regel
+    assert sorted(r["enabled"] for r in results) == [False, True]
+    assert len([r for r in guild.automod_rules if r.trigger.type == SPAM]) == 1

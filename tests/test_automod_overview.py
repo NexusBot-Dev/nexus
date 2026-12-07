@@ -1,12 +1,14 @@
 """/automod als Übersicht mit Schnellzugriff (cogs/automod.py): alle Regeln mit Status und Kurzzeile,
 an/aus per Auswahlmenü, Anti-Nuke per Button, Wortfilter per Fenster, Link ins Dashboard."""
+import asyncio
 from datetime import timedelta
 
 import discord
+import pytest
 
 from cogs.automod import AutoModView, KeywordModal, _automod_embed, _load_state
 from cogs.utils import get_lang
-from config import DASHBOARD_URL
+from config import DASHBOARD_URL, SUPPORT_INVITE_CODE
 from database import db_automod
 from emojis import NexusEmojis
 from systems import automod_rules
@@ -173,7 +175,9 @@ async def test_regel_von_fremder_belegt(guild):
     inter = interaction(guild, values=["spam"])
     await view._rule_chosen(inter)
     assert inter.sent[0]["content"].endswith(t("automod_rule_exists"))
-    assert inter.edits == []   # nichts geändert
+    # Nur ausgegraut und wieder freigegeben, Übersicht unverändert
+    assert all("embed" not in e for e in inter.edits)
+    assert not any(i.disabled for i in inter.edits[-1]["view"].children)
 
 
 async def test_regel_ohne_recht(guild):
@@ -249,3 +253,133 @@ async def test_keywords_fenster_discord_lehnt_ab(guild, monkeypatch):
     inter = interaction(guild)
     await modal.on_submit(inter)
     assert t("dash_err_discord_rejected") in inter.sent[-1]["content"]
+
+
+def slow_fetch(guild, monkeypatch):
+    """Wie bei Discord: Zwischen Abrufen der Regelliste und Antwort vergeht Zeit, in der ein zweiter Klick läuft."""
+    original = guild.fetch_automod_rules
+
+    async def fetch():
+        rules = await original()
+        await asyncio.sleep(0.05)
+        return rules
+    monkeypatch.setattr(guild, "fetch_automod_rules", fetch)
+
+
+# ── Doppelklicks und Abrufe bei Discord ─────────────────────────────────────────────────────────
+
+def watch_controls(inter):
+    """Merkt sich bei jeder Antwort auf den Klick, welche Bedienelemente ausgegraut waren
+    (die View selbst wird danach weiter verändert)."""
+    snapshots = []
+    original = inter.response.edit_message
+
+    async def edit_message(**kwargs):
+        snapshots.append({(i.custom_id or i.url): i.disabled for i in kwargs["view"].children})
+        await original(**kwargs)
+
+    inter.response.edit_message = edit_message
+    return snapshots
+
+
+def enabled_controls(view) -> bool:
+    return not any(i.disabled for i in view.children)
+
+
+async def test_klick_graut_sofort_aus_und_gibt_danach_frei(guild):
+    guild.add_automod_rule("Wortfilter", KEYWORD, keyword_filter=["x"])   # mit Keywords-Button
+    view, _ = await open_overview(guild)
+    inter = interaction(guild, values=["spam"])
+    snapshots = watch_controls(inter)
+    await view._rule_chosen(inter)
+    link = f"{DASHBOARD_URL}/server/{guild.id}/automod"
+    # Erste Antwort: alles aus, nur der Link ins Dashboard bleibt klickbar
+    assert snapshots == [{"nexus_am_rule_select": True, "nexus_am_toggle_shield": True, "nexus_am_manage_kw": True,
+                          link: False}]
+    assert enabled_controls(inter.edits[-1]["view"]) and "embed" in inter.edits[-1]
+
+
+async def test_shield_graut_aus_und_gibt_frei(guild):
+    view, _ = await open_overview(guild)
+    inter = interaction(guild)
+    snapshots = watch_controls(inter)
+    await view._toggle_shield(inter)
+    assert snapshots[0]["nexus_am_toggle_shield"] is True
+    assert enabled_controls(inter.edits[-1]["view"])
+
+
+async def test_shield_nur_besitzer_darf_aus_gibt_wieder_frei(guild):
+    await db_automod.set_antinuke(guild.id, True)
+    view, _ = await open_overview(guild)   # Admin ist nicht der Besitzer
+    inter = interaction(guild)
+    await view._toggle_shield(inter)
+    assert await db_automod.get_antinuke(guild.id) == 1
+    assert inter.sent[-1]["content"].endswith(t("shield_owner_only"))
+    assert enabled_controls(inter.edits[-1]["view"])
+
+
+async def test_unerwarteter_fehler_gibt_wieder_frei(guild, monkeypatch):
+    view, _ = await open_overview(guild)
+
+    async def kaputt(*args, **kwargs):
+        raise RuntimeError("Discord weg")
+    monkeypatch.setattr(automod_rules, "toggle_rule", kaputt)
+    inter = interaction(guild, values=["spam"])
+    with pytest.raises(RuntimeError):   # landet wie bisher in on_error (Fehlermeldung an den Nutzer)
+        await view._rule_chosen(inter)
+    assert enabled_controls(inter.edits[-1]["view"])
+
+
+@pytest.mark.parametrize("kind, setup, fetches", [
+    ("spam", None, 1),            # einschalten (bestehende Regel)
+    ("spam", "enabled", 1),       # ausschalten
+    ("mentions", "new", 1),       # neu anlegen
+    ("links", "new", 1),          # neu anlegen mit Abgleich der Einladungen
+])
+async def test_ein_abruf_pro_klick(guild, kind, setup, fetches):
+    if setup is None:
+        guild.add_automod_rule("Spamschutz", SPAM, enabled=False)
+    elif setup == "enabled":
+        guild.add_automod_rule("Spamschutz", SPAM)
+    view, _ = await open_overview(guild)
+    before = guild.automod_fetches
+    inter = interaction(guild, values=[kind])
+    await view._rule_chosen(inter)
+    assert guild.automod_fetches - before == fetches
+    # Übersicht zeigt trotzdem den neuen Stand
+    rule = next(r for r in guild.automod_rules if r.name in (t(f"automod_rule_name_{kind}"), "Spamschutz"))
+    shown = {o.value: o for o in select(inter.edits[-1]["view"]).options}[kind]
+    assert shown.description == t("automod_select_on" if rule.enabled else "automod_select_off")
+    assert rule.enabled == (setup != "enabled")
+
+
+async def test_link_filter_neu_angelegt_ist_gleich_abgeglichen(guild):
+    view, _ = await open_overview(guild)
+    await view._rule_chosen(interaction(guild, values=["links"]))
+    [rule] = [r for r in guild.automod_rules if r.name == t("automod_rule_name_links")]
+    assert rule.trigger.regex_patterns   # Einladungen auf fremde Server gesperrt
+    assert any(SUPPORT_INVITE_CODE.lower() in a for a in rule.trigger.allow_list)   # Support-Server erlaubt
+
+
+async def test_zwei_uebersichten_gleichzeitig_einschalten_nur_eine_regel(guild, monkeypatch):
+    """Zwei Admins (oder ein Doppelklick in zwei Fenstern) schalten gleichzeitig ein: eine Regel, und sie bleibt an."""
+    first, _ = await open_overview(guild)
+    second, _ = await open_overview(guild)
+    slow_fetch(guild, monkeypatch)
+    await asyncio.gather(
+        first._rule_chosen(interaction(guild, values=["spam"])),
+        second._rule_chosen(interaction(guild, values=["spam"])),
+    )
+    rules = [r for r in guild.automod_rules if r.trigger.type == SPAM]
+    assert len(rules) == 1 and rules[0].enabled
+
+
+async def test_veraltete_uebersicht_schaltet_nicht_zurueck(guild):
+    """Die Übersicht zeigt „aus“, inzwischen hat jemand eingeschaltet: Auswahl lässt sie an statt umzuschalten."""
+    view, _ = await open_overview(guild)
+    rule = guild.add_automod_rule("Spamschutz", SPAM)   # im Dashboard oder in Discord eingeschaltet
+    inter = interaction(guild, values=["spam"])
+    await view._rule_chosen(inter)
+    assert rule.enabled
+    assert not [c for c in guild.calls if c[0] == "automod.edit" and c[1] == rule.id]
+    assert {o.value: o for o in select(inter.edits[-1]["view"]).options}["spam"].description == t("automod_select_on")

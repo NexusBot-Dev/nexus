@@ -3,11 +3,12 @@ import io
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
 from PIL import Image
 
 from cogs.user_commands import UserCommands
 from database import db_levels
-from systems import card_generator
+from systems import card_generator, text_render
 from systems.card_generator import CIRCLE_CENTER, CIRCLE_RADIUS, generate_rank_card
 from tests.conftest import query
 from tests.fakes import FakeAsset, FakeInteraction
@@ -87,6 +88,46 @@ def test_template_wird_nur_einmal_gelesen(monkeypatch):
     for _ in range(3):
         generate_rank_card("X", avatar, 1, 2, 1, 1)
     assert len(opened) == 1
+
+
+@pytest.fixture
+def drawn(monkeypatch):
+    """Was text_render.draw_text gezeichnet hat: (Text, Größe)."""
+    calls = []
+    real = text_render.draw_text
+
+    def record(image, position, text, size, fill):
+        calls.append((text, size))
+        return real(image, position, text, size, fill)
+    monkeypatch.setattr(text_render, "draw_text", record)
+    return calls
+
+
+def test_name_mit_ersatz_schriften_normalisiert_und_gross(drawn):
+    card(image_bytes((64, 64)), name="\U0001d4dd\U0001d4ee\U0001d501\U0001d4fe\U0001d4fc дима 🌸")
+    [(text, size)] = drawn
+    assert text == "NEXUS ДИМА 🌸" and size == 64
+
+
+def test_name_ohne_sichtbare_zeichen_wird_user(drawn):
+    card(image_bytes((64, 64)), name="\u200b\u202e\ufeff")
+    assert drawn == [("USER", 64)]
+
+
+def test_joiner_bleibt_fuer_emoji_folgen(drawn):
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+    card(image_bytes((64, 64)), name="\u200b" + family)
+    [(text, _)] = drawn
+    assert text == family
+
+
+def test_name_steht_mittig_in_der_box():
+    """Wie vorher bei reinen Bebas-Namen: Großbuchstaben vertikal mittig in Box 1."""
+    image = card(image_bytes((64, 64)), name="HHHH").convert("RGB")
+    x1, y1, x2, y2 = card_generator.BOX_NAME
+    rows = [y for y in range(y1, y2) if any(image.getpixel((x, y)) == (255, 255, 255) for x in range(x1, x1 + 200))]
+    top, bottom = min(rows), max(rows)
+    assert (top + bottom) / 2 == pytest.approx((y1 + y2) / 2, abs=2)
 
 
 # ── Befehl ───────────────────────────────────────────────────────────────────────────────────

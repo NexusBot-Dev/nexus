@@ -1,6 +1,9 @@
 import asyncio
+from datetime import UTC
 import discord
-from .registry import register_action, DashCtx, DashboardError, InvalidRequest
+from cogs.utils import get_lang, post_logging
+from database import db_warnings
+from .registry import register_action, DashCtx, DashboardError, InvalidRequest, get_bot, parse_id
 from systems.hierarchy import can_act_on_member, Issue
 
 _chunk_locks: dict[int, asyncio.Lock] = {}
@@ -100,3 +103,132 @@ async def remove_timeout(ctx: DashCtx) -> dict:
         raise DashboardError("dash_err_mod_bot_timeout_forbidden") from None
 
     return {"user_id": user_id}
+
+
+# ── Verwarnungen ─────────────────────────────────────────────────────────────
+
+MAX_USER_FETCHES = 10   # Moderatoren, die nicht mehr auf dem Server sind: höchstens so viele API-Abfragen
+
+
+def _iso_utc(value) -> str | None:
+    """DB-Zeitstempel kommen ohne Zeitzone zurück — als UTC markieren (wie in overview.py)."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.isoformat()
+
+
+class _UnknownUser:
+    """Stellvertreter für Log-Einträge, wenn Discord den User nicht (mehr) kennt."""
+
+    def __init__(self, user_id: int):
+        self.id = user_id
+        self.mention = f"<@{user_id}>"
+
+    def __str__(self):
+        return str(self.id)
+
+
+async def _resolve_user(guild: discord.Guild, user_id: int, fetched: dict | None = None):
+    """Mitglied, sonst User aus dem Cache bzw. per API, sonst None.
+    fetched merkt sich API-Ergebnisse innerhalb eines Requests (auch Fehlschläge)."""
+    member = guild.get_member(user_id)
+    if member is not None:
+        return member
+    bot = get_bot()
+    user = bot.get_user(user_id)
+    if user is not None:
+        return user
+    if fetched is not None:
+        if user_id in fetched:
+            return fetched[user_id]
+        if len(fetched) >= MAX_USER_FETCHES:
+            return None
+    try:
+        user = await bot.fetch_user(user_id)
+    except discord.HTTPException:
+        user = None
+    if fetched is not None:
+        fetched[user_id] = user
+    return user
+
+
+@register_action("moderation", "list-warnings")
+async def list_warnings(ctx: DashCtx) -> dict:
+    guild, actor = ctx.guild, ctx.actor
+    await ensure_members_cached(guild)
+    rows = await db_warnings.get_guild_warnings(guild.id)
+
+    by_user: dict[int, dict] = {}
+    fetched: dict[int, discord.User | None] = {}
+    for row in rows:   # neueste zuerst → Reihenfolge der Mitglieder = letzte Verwarnung
+        entry = by_user.get(row["user_id"])
+        if entry is None:
+            member = guild.get_member(row["user_id"])
+            entry = by_user[row["user_id"]] = {
+                "user_id": str(row["user_id"]),
+                "username": member.display_name if member else None,
+                "avatar_url": member.display_avatar.url if member and member.display_avatar else None,
+                "last_at": _iso_utc(row["created_at"]),
+                "warnings": [],
+            }
+        moderator = await _resolve_user(guild, row["moderator_id"], fetched)
+        entry["warnings"].append({
+            "id": row["id"],
+            "reason": row["reason"],
+            "moderator_id": str(row["moderator_id"]),
+            "moderator_name": getattr(moderator, "display_name", None) or getattr(moderator, "name", None),
+            "created_at": _iso_utc(row["created_at"]),
+        })
+
+    perms = actor.guild_permissions
+    return {
+        "members": list(by_user.values()),
+        "truncated": len(rows) >= db_warnings.GUILD_WARNINGS_LIMIT,
+        "can_remove": perms.moderate_members,
+        "can_clear": perms.administrator,
+    }
+
+
+@register_action("moderation", "remove-warning")
+async def remove_warning(ctx: DashCtx) -> dict:
+    guild, actor = ctx.guild, ctx.actor
+    warning_id = parse_id(ctx.payload.get("warning_id"), "Ungültige warning_id")
+    if not actor.guild_permissions.moderate_members:   # wie /unwarn
+        raise DashboardError("dash_err_warn_no_perm_remove")
+
+    warning = await db_warnings.get_warning(guild.id, warning_id)
+    if warning is None or not await db_warnings.remove_warning(warning_id, guild.id):
+        raise DashboardError("dash_err_warn_not_found")
+
+    target = await _resolve_user(guild, warning["user_id"]) or _UnknownUser(warning["user_id"])
+    lang = await get_lang(guild.id)
+    await post_logging(
+        get_bot(), guild.id,
+        title=lang.get("log_unwarn", "Warning #{id} from {target} was removed.").format(id=warning_id, target=target),
+        moderator=actor, target=target, lang=lang, color=discord.Color.green(),
+    )
+    return {"warning_id": warning_id, "user_id": str(warning["user_id"])}
+
+
+@register_action("moderation", "clear-warnings")
+async def clear_warnings(ctx: DashCtx) -> dict:
+    guild, actor = ctx.guild, ctx.actor
+    user_id = parse_id(ctx.payload.get("user_id"), "Ungültige user_id")
+    if not actor.guild_permissions.administrator:   # wie /clearwarnings
+        raise DashboardError("dash_err_warn_no_perm_clear")
+
+    count = await db_warnings.clear_warnings(guild.id, user_id)
+    if count == 0:
+        raise DashboardError("dash_err_warn_not_found")
+
+    target = await _resolve_user(guild, user_id) or _UnknownUser(user_id)
+    lang = await get_lang(guild.id)
+    await post_logging(
+        get_bot(), guild.id,
+        title=lang.get("log_clearwarnings", "All warnings from {target} were cleared. ({count} entries)").format(
+            target=target, count=count),
+        moderator=actor, target=target, lang=lang, color=discord.Color.green(),
+    )
+    return {"user_id": str(user_id), "count": count}

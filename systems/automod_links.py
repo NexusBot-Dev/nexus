@@ -25,7 +25,7 @@ import discord
 from cogs.utils import get_lang
 from config import SUPPORT_INVITE_CODE
 from database import db_automod, db_settings
-from systems import automod_rules
+from systems import automod_rules, background
 
 log = logging.getLogger(__name__)
 
@@ -136,12 +136,19 @@ async def sync(guild: discord.Guild, lang: dict | None = None) -> bool:
     rule = (await automod_rules.get_nexus_rules(guild, lang)).get("links")
     if rule is None:
         return False
+    _, changed = await sync_rule(guild, rule, lang)
+    return changed
+
+
+async def sync_rule(guild: discord.Guild, rule: discord.AutoModRule, lang: dict) -> tuple[discord.AutoModRule, bool]:
+    """Wie sync(), aber mit schon geladener Regel (ohne erneuten Abruf bei Discord).
+    Gibt die Regel nach dem Abgleich zurück und ob sie geändert wurde."""
     settings = await db_automod.get_link_settings(guild.id)
     wanted = build_trigger(settings, await allow_entries(guild, settings))
     if _same(rule.trigger, wanted):
-        return False
-    await rule.edit(trigger=wanted, reason=lang.get("automod_links_synced", "Nexus AutoMod — link filter updated"))
-    return True
+        return rule, False
+    rule = await rule.edit(trigger=wanted, reason=lang.get("automod_links_synced", "Nexus AutoMod — link filter updated"))
+    return rule, True
 
 
 # ─── Einladungs-Ereignisse und regelmäßiger Abgleich ─────────────────────────
@@ -181,7 +188,7 @@ def schedule_sync(guild: discord.Guild) -> None:
     if guild.id in _scheduled:
         return
     _scheduled.add(guild.id)
-    asyncio.create_task(_delayed_sync(guild))
+    background.spawn(_delayed_sync(guild), name="automod-links-sync")
 
 
 async def sync_all(bot, *, pause: float = 2.0) -> None:

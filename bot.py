@@ -12,6 +12,7 @@ from datetime import datetime, UTC
 from cachetools import TTLCache
 from lists.topgg import post_commands_to_topgg
 from lists.discordbotlist import post_commands_to_dbl
+from systems import background
 from systems.ui import error_msg
 from systems.command_sync import retry_sync, sync_targets
 
@@ -265,10 +266,14 @@ class Nexus(commands.AutoShardedBot):
     # ─── Shutdown ───────────────────────────────────────────────────────
 
     async def close(self):
-        if self._sync_retry_task:
-            self._sync_retry_task.cancel()
-        await close_pool()
+        # Reihenfolge: erst Discord trennen und alle Cogs entladen (die brauchen dabei teils noch die DB),
+        # dann laufende Hintergrund-Tasks beenden — erst danach den DB-Pool schließen
+        for task in (self._sync_retry_task, self._upload_task):
+            if task:
+                task.cancel()
         await super().close()
+        await background.shutdown()
+        await close_pool()
 
 # Nur beim Start als Skript (python bot.py) — so lässt sich bot.py in Tests importieren, ohne zu starten
 if __name__ == "__main__":

@@ -162,16 +162,16 @@ def choice(value: str) -> app_commands.Choice[str]:
 async def test_nur_fuer_den_owner(bot, eigenes):
     cog = OwnerTools(bot)
     inter = FakeInteraction(eigenes)   # Admin des Servers, nicht der Bot-Owner
-    await cog.owner_content.callback(cog, inter, str(eigenes.id), choice("block"), None)
+    await cog.content.callback(cog, inter, str(eigenes.id), choice("block"), None)
     assert "Nicht autorisiert" in inter.sent[-1]["content"]
     assert not await db_content_blocks.is_blocked(eigenes.id)
     assert await db_stream_schedule.get_custom_meta(eigenes.id) != {}
 
     inter = FakeInteraction(eigenes)
     inter.user = types.SimpleNamespace(id=OWNER_ID)
-    await cog.owner_content.callback(cog, inter, "abc", choice("status"), None)
+    await cog.content.callback(cog, inter, "abc", choice("status"), None)
     assert "Ungültige Server-ID" in inter.sent[-1]["content"]
 
-    await cog.owner_content.callback(cog, inter, str(eigenes.id), choice("block"), "Test")
+    await cog.content.callback(cog, inter, str(eigenes.id), choice("block"), "Test")
     assert inter.sent[-1]["ephemeral"] is True
     assert await db_content_blocks.is_blocked(eigenes.id)

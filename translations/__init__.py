@@ -41,3 +41,13 @@ LOCALE_MAP: dict[str, str] = {
     "pt-PT": "pt",
     "pt": "pt",
 }
+
+
+def guild_locale(guild) -> str:
+    """Bot-Sprache passend zur Serversprache in Discord (preferred_locale), sonst Englisch.
+
+    Achtung: Ohne Community-Funktion meldet Discord immer en-US, auch auf deutschen Servern.
+    """
+    if guild is None:
+        return "en"
+    return LOCALE_MAP.get(str(guild.preferred_locale), "en")

@@ -8,6 +8,7 @@ FakeGuild erbt von discord.Guild, weil der Bot-Code an einigen Stellen isinstanc
 (z. B. systems.hierarchy.missing_perms). Das echte __init__ wird nie aufgerufen; alles, was der Code liest,
 ist hier überschrieben.
 """
+import asyncio
 import io
 import itertools
 import types
@@ -115,6 +116,24 @@ class FakeAsset:
         return self.image
 
 
+class FakeUser:
+    """Ein discord.User — z. B. jemand, der den Server verlassen hat und nicht (mehr) im Cache ist.
+    Kein .guild, keine Rollen."""
+
+    def __init__(self, name: str, *, bot: bool = False, id: int | None = None):
+        self.id = id or next_id()
+        self.name = self.display_name = name
+        self.bot = bot
+        self.display_avatar = FakeAsset(f"https://cdn.discordapp.com/avatars/{self.id}/abc.png")
+
+    @property
+    def mention(self):
+        return f"<@{self.id}>"
+
+    def __str__(self):
+        return self.name
+
+
 class FakeMember:
     pending = False   # True: hat die Regeln (Onboarding / Mitgliedschafts-Screening) noch nicht akzeptiert
 
@@ -161,6 +180,15 @@ class FakeMember:
             raise forbidden(50013)
         self.roles += [r for r in roles if r not in self.roles]
         self.guild.calls.append(("member.add_roles", self.id, [r.id for r in roles], reason))
+
+    async def remove_roles(self, *roles, reason=None, atomic=True):
+        """Wie discord.Member.remove_roles: gleiche Regeln wie add_roles."""
+        if self.id not in self.guild.members_by_id:
+            raise not_found(10007)
+        if not self.guild.me.guild_permissions.manage_roles or any(r >= self.guild.me.top_role for r in roles):
+            raise forbidden(50013)
+        self.roles = [r for r in self.roles if r not in roles]
+        self.guild.calls.append(("member.remove_roles", self.id, [r.id for r in roles], reason))
 
     async def edit(self, *, roles=None, reason=None, **kwargs):
         """Wie discord.Member.edit(roles=…): ersetzt alle Rollen; nur unterhalb der Bot-Rolle."""
@@ -275,6 +303,7 @@ class FakeTextChannel(discord.TextChannel):
         message = FakeMessage(self, self.guild.me, content=content, embeds=[embed] if embed else embeds)
         message.view = kwargs.get("view")
         message.allowed_mentions = kwargs.get("allowed_mentions")
+        message.files = list(kwargs.get("files") or ())
         self.messages[message.id] = message
         self.guild.calls.append(("channel.send", self.id, message))
         return message
@@ -366,7 +395,8 @@ class FakeGuild(discord.Guild):
         self.id = next_id()
         self.name = name
         self.owner_id = 0
-        self.preferred_locale = discord.Locale.german if locale == "de" else discord.Locale.american_english
+        # "de"/"en" wie bisher, sonst ein Discord-Code wie "es-ES", "pt-BR" oder "fr"
+        self.preferred_locale = {"de": discord.Locale.german, "en": discord.Locale.american_english}.get(locale) or discord.Locale(locale)
         self.calls: list[tuple] = []
         self.channels_by_id: dict[int, FakeTextChannel] = {}
         self.unavailable = False   # True: Discord-Störung, Server-Daten fehlen
@@ -400,6 +430,8 @@ class FakeGuild(discord.Guild):
     # Server-Bilder (discord.Guild.icon/banner sind Properties über Gateway-Daten): FakeAsset oder None
     icon = None
     banner = None
+    system_channel = None   # Systemnachrichten-Kanal (discord.Guild.system_channel braucht Gateway-Daten)
+    filesize_limit = 10 * 1024 * 1024   # Upload-Grenze für Bots ohne Boost-Stufe (discord.Guild.filesize_limit)
     features: list[str] = []   # z. B. ["BANNER"] ab Boost-Stufe 2
 
     # Mitgliederliste vollständig geladen (discord.Guild.chunked rechnet mit Gateway-Daten)
@@ -625,6 +657,15 @@ class FakeGuild(discord.Guild):
         self.members_by_id.pop(user.id, None)
         self.calls.append(("guild.ban", user.id, reason))
 
+    async def query_members(self, query=None, *, limit=5, user_ids=None, presences=False, cache=True):
+        """Wie discord.Guild.query_members mit user_ids: liefert die IDs, die Mitglied sind (höchstens 100 je Anfrage).
+        query_timeout: Discord antwortet nicht (discord.py wirft dann asyncio.TimeoutError)."""
+        assert user_ids and len(user_ids) <= 100 and limit >= len(user_ids)
+        self.calls.append(("query_members", tuple(user_ids)))
+        if getattr(self, "query_timeout", False):
+            raise asyncio.TimeoutError
+        return [m for uid in user_ids if (m := self.members_by_id.get(uid)) is not None]
+
     def add_member(self, name: str, *roles: FakeRole) -> FakeMember:
         member = FakeMember(self, name, list(roles))
         self.members_by_id[member.id] = member
@@ -713,6 +754,18 @@ class FakeBot:
         self.guilds_by_id = {g.id: g for g in guilds}
         self.user = types.SimpleNamespace(id=next_id(), name="Nexus")
         self.latency = 0.05
+        self.cached_users: dict[int, object] = {}   # bot.get_user (User-Cache)
+        self.api_users: dict[int, object] = {}      # bot.fetch_user (nur über die API zu finden)
+        self.user_fetches: list[int] = []
+
+    def get_user(self, user_id: int):
+        return self.cached_users.get(user_id)
+
+    async def fetch_user(self, user_id: int):
+        self.user_fetches.append(user_id)
+        if (user := self.api_users.get(user_id)) is None:
+            raise not_found(10013)
+        return user
 
     def add_guild(self, guild: FakeGuild) -> FakeGuild:
         self.guilds_by_id[guild.id] = guild

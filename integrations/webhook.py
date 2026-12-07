@@ -15,7 +15,8 @@ from cryptography.exceptions import InvalidSignature
 from dashboard.dashboard_auth import dashboard_auth_middleware
 from dashboard.registry import DashboardError, InvalidRequest, get_handler
 from dashboard import settings as dashboard_settings
-from database import db_votes
+from database import db_stream_alerts, db_votes, db_youtube_uploads
+from systems import background, youtube_websub
 from collections import OrderedDict
 
 MAX_MESSAGE_AGE = timedelta(minutes=10)
@@ -102,6 +103,10 @@ class WebhookServer(commands.Cog):
             self._kick_public_key = None
 
         self.app.router.add_post("/webhooks/topgg", self.handle_topgg)
+
+        # YouTube (WebSub): GET bestätigt Abos, POST bringt neue Videos — systems/youtube_websub.py
+        self.app.router.add_get("/webhooks/youtube", self.handle_youtube_verify)
+        self.app.router.add_post("/webhooks/youtube", self.handle_youtube)
         self.topgg_secret = TOPGG_WEBHOOK_SECRET
 
         self.app.router.add_post("/api/dashboard/module/{module}/{action}", self.handle_module_action)
@@ -120,11 +125,11 @@ class WebhookServer(commands.Cog):
             log.warning("TWITCH_WEBHOOK_SECRET ist leer — Twitch-Webhooks werden abgelehnt.")
         if not TOPGG_WEBHOOK_SECRET:
             log.warning("TOPGG_WEBHOOK_SECRET ist leer — top.gg-Votes werden abgelehnt.")
+        if not youtube_websub.enabled():
+            log.info("YOUTUBE_WEBHOOK_SECRET ist leer — YouTube-Push aus, neue Videos nur über die Abfrage.")
 
     def _spawn(self, coro) -> None:
-        task = asyncio.create_task(coro)
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        background.spawn(coro, name="webhook", group=self._tasks)
 
     async def cog_load(self):
         from dashboard.registry import set_bot
@@ -386,6 +391,47 @@ class WebhookServer(commands.Cog):
         log.info("[TOPGG] %s von %s (gültig bis %s UTC).",
                  "Test-Vote" if data["type"] == "webhook.test" else "Vote", user_id, expires_at.strftime("%d.%m. %H:%M"))
         return web.Response(status=200)
+
+    async def handle_youtube_verify(self, request: web.Request) -> web.Response:
+        """Der Hub fragt nach, ob Nexus ein Abo wirklich will. Bestätigt wird nur, was zum Stand passt: Abo für einen
+        überwachten Kanal, Kündigung für einen nicht mehr überwachten. Sonst 404 — der Hub verwirft die Anfrage."""
+        if not youtube_websub.enabled():
+            return web.Response(status=404)
+        mode = request.query.get("hub.mode", "")
+        channel_id = youtube_websub.channel_id_from_topic(request.query.get("hub.topic", ""))
+        challenge = request.query.get("hub.challenge", "")
+        if mode == "denied":
+            log.warning("YouTube-Push: Hub hat das Abo für %s abgelehnt (%s).",
+                        channel_id, request.query.get("hub.reason", "ohne Grund"))
+            return web.Response(status=200)
+        if channel_id is None or not challenge or mode not in ("subscribe", "unsubscribe"):
+            return web.Response(status=404)
+
+        monitored = await db_stream_alerts.get_monitored_channel("youtube", channel_id)
+        if mode == "unsubscribe":
+            return web.Response(status=404) if monitored else web.Response(text=challenge)
+        if monitored is None:
+            return web.Response(status=404)
+        expires_at = youtube_websub.lease_expires(request.query.get("hub.lease_seconds"))
+        await db_youtube_uploads.set_websub_expires(monitored["id"], expires_at)
+        log.info("YouTube-Push: Abo für %s bestätigt (bis %s UTC).", monitored["streamer_name"],
+                 expires_at.strftime("%d.%m. %H:%M") if expires_at else "unbekannt")
+        return web.Response(text=challenge)
+
+    async def handle_youtube(self, request: web.Request) -> web.Response:
+        """Neues oder geändertes Video. Immer 204, auch bei falscher Signatur (so verlangt es WebSub — sonst würde der
+        Hub wiederholen); verarbeitet wird im Hintergrund."""
+        if request.content_length is not None and request.content_length > youtube_websub.MAX_BODY:
+            return web.Response(status=413)
+        body = await request.read()
+        if not youtube_websub.signature_valid(body, request.headers.get("X-Hub-Signature")):
+            log.debug("YouTube-Push: Signatur ungültig oder fehlt, verworfen.")
+            return web.Response(status=204)
+        cog = self.bot.get_cog("YoutubePolling")
+        for pushed in youtube_websub.parse_notification(body):
+            if cog is not None:
+                self._spawn(cog.handle_push(pushed.channel_id, pushed.video_id))
+        return web.Response(status=204)
 
     async def handle_kick(self, request: web.Request) -> web.Response:
         body = await request.read()

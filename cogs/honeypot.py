@@ -7,6 +7,7 @@ from discord.ext import commands, tasks
 from database import db_settings, db_honeypot
 from cogs.utils import get_lang, module_required
 from emojis import NexusEmojis
+from systems import background
 from systems import honeypot as hp_system
 from systems.hierarchy import format_issue
 from systems.ui import ConfirmView, NexusModal, NexusView, error_msg, with_emoji
@@ -465,9 +466,8 @@ class Honeypot(commands.Cog):
         lang = await get_lang(message.guild.id)
         await _send_honeypot_log(self.bot, message.guild, lang, member, message.content, action, result.applied, days, total)
 
-        task = asyncio.create_task(_update_counter(self.bot, message.guild, message.channel.id, lang))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        background.spawn(_update_counter(self.bot, message.guild, message.channel.id, lang),
+                         name="honeypot-counter", group=self._tasks)
 
 async def setup(bot):
     await bot.add_cog(Honeypot(bot))

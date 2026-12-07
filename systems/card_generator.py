@@ -15,6 +15,7 @@ import threading
 from functools import lru_cache
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pathlib import Path
+from systems import text_render
 
 # Pfade relativ zu DIESER Datei, nicht zum Arbeitsverzeichnis des Bot-Prozesses --
 # funktioniert unabhängig davon, von wo aus der Bot gestartet wird oder welches
@@ -22,7 +23,7 @@ from pathlib import Path
 # liegt eine Ebene tiefer (z.B. systems/card_generator.py) -> .parent.parent
 BASE_DIR      = Path(__file__).resolve().parent.parent
 TEMPLATE_PATH = BASE_DIR / "assets" / "levelcard.webp"
-FONT_PATH     = BASE_DIR / "assets" / "BebasNeue-Regular.ttf"
+FONT_PATH     = text_render.BEBAS.path   # Pfad zu den Schriften nur an einer Stelle (systems/text_render.py)
 
 CIRCLE_CENTER = (214, 199)
 CIRCLE_RADIUS = 176
@@ -90,28 +91,11 @@ def _sanitize_username(name: str) -> str:
     """Entfernt Zeilenumbrüche, Tabs und unsichtbare Steuerzeichen."""
     # Zeilenumbrüche/Tabs durch Leerzeichen ersetzen
     clean = re.sub(r"[\r\n\t]+", " ", name)
-    # Entfernt Zero-Width-Spaces und Richtungs-Steuerzeichen (RTL/LTR-Overrides)
-    clean = re.sub(r"[\u200B-\u200D\uFEFF\u202A-\u202E]", "", clean)
+    # Entfernt Zero-Width-Spaces und Richtungs-Steuerzeichen (RTL/LTR-Overrides) — den Joiner (U+200D) nicht,
+    # der hält Emoji-Folgen wie Familie (👨 + 👩 + 👧) zusammen
+    clean = re.sub(r"[\u200B\u200C\uFEFF\u202A-\u202E]", "", clean)
     clean = clean.strip()
     return clean or "USER"
-
-def _fit_text(draw: ImageDraw.ImageDraw, text: str, max_width: int, max_size: int, min_size: int = 14) -> tuple[ImageFont.FreeTypeFont, str]:
-    """Reduziert Schriftgröße und schneidet bei Bedarf mit Ellipsis ab."""
-    size = max_size
-    while size >= min_size:
-        font = _font(size)
-        if draw.textlength(text, font=font) <= max_width:
-            return font, text
-        size -= 2
-
-    # Wenn selbst min_size zu groß ist: Text kürzen bis er passt
-    font = _font(min_size)
-    trimmed = text
-    while trimmed and draw.textlength(trimmed + "…", font=font) > max_width:
-        trimmed = trimmed[:-1]
-    
-    return font, (trimmed + "…" if trimmed else text)
-
 
 def generate_rank_card(
     username: str,
@@ -131,15 +115,14 @@ def generate_rank_card(
     paste_pos = (CIRCLE_CENTER[0] - CIRCLE_RADIUS, CIRCLE_CENTER[1] - CIRCLE_RADIUS)
     card.paste(avatar, paste_pos, avatar)
 
-# Username säubern & vorbereiten
-    clean_name = _sanitize_username(username).upper()
+    # Username: Ersatz-Schriften für alles, was Bebas nicht kann (systems/text_render.py)
+    clean_name = text_render.normalize(_sanitize_username(username)).upper()
     max_w = BOX_NAME[2] - BOX_NAME[0] - 40
-    
-    name_font, display_text = _fit_text(draw, clean_name, max_w, 64)
-    name_bbox = draw.textbbox((0, 0), display_text, font=name_font)
-    name_h = name_bbox[3] - name_bbox[1]
-    name_y = BOX_NAME[1] + ((BOX_NAME[3] - BOX_NAME[1]) - name_h) // 2 - name_bbox[1]
-    draw.text((BOX_NAME[0] + 24, name_y), display_text, font=name_font, fill=(255, 255, 255))
+    name_size, display_text = text_render.fit(clean_name, max_w, 64, 14)
+    # Grundlinie so, dass Großbuchstaben in Bebas mittig in der Box stehen (wie bisher bei reinen Bebas-Namen)
+    cap_top, cap_bottom = _font(name_size).getbbox("H", anchor="ls")[1::2]
+    name_baseline = (BOX_NAME[1] + BOX_NAME[3]) // 2 - (cap_top + cap_bottom) // 2
+    text_render.draw_text(card, (BOX_NAME[0] + 24, name_baseline), display_text, name_size, (255, 255, 255))
 
     # Fortschrittsbalken (Box 2)
     progress = xp / xp_for_next if xp_for_next > 0 else 1.0

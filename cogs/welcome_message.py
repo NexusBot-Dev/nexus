@@ -1,7 +1,6 @@
 import discord
 from discord import app_commands
 from discord.ext import commands
-from database import db_welcome
 from cogs.utils import get_lang, module_required
 from systems.message_panel import COMMON_FALLBACKS, MessageKind, open_panel
 
@@ -10,10 +9,7 @@ WELCOME = MessageKind(
     key="welcome",
     limit_key="welcome_messages",
     upsell="welcome_limit",
-    get=db_welcome.get_welcome_messages,
-    add=db_welcome.add_welcome_message,
-    update=db_welcome.update_welcome_message,
-    delete=db_welcome.delete_welcome_message,
+    greeting_kind="welcome",
     fallbacks={
         **COMMON_FALLBACKS,
         "modal_title": "Create welcome message",

@@ -3,7 +3,7 @@ import base64
 import binascii
 import aiomysql
 from .registry import register_action, parse_id, get_bot, DashCtx, DashboardError, InvalidRequest
-from database import db_stream_alerts, db_stream_schedule, db_limits
+from database import db_stream_alerts, db_stream_schedule, db_limits, db_youtube_uploads
 from systems.premium import is_premium
 from systems.platform_registry import PLATFORM_HANDLERS
 from systems.alert_dispatch import ALERT_CHANNEL_PERMS
@@ -56,6 +56,9 @@ async def list_alerts(ctx: DashCtx) -> dict:
         ),
     )
 
+    uploads = await db_youtube_uploads.get_settings_for_subscriptions(
+        [s["id"] for s in subs if s["platform"] == "youtube"])
+
     grouped: dict[str, list] = {platform: [] for platform in PLATFORMS}
     limits = {}
     for i, platform in enumerate(PLATFORMS):
@@ -74,6 +77,7 @@ async def list_alerts(ctx: DashCtx) -> dict:
                 "message": s.get("message"),
                 "live": bool(s["live"]),
                 "active": i < limit,
+                **({"uploads": _uploads_data(guild, uploads[s["id"]])} if platform == "youtube" else {}),
             })
 
     # Explizit gesetzte Rollen je Scope — "all" wurde vorher nie zurückgegeben,
@@ -89,6 +93,62 @@ async def list_alerts(ctx: DashCtx) -> dict:
         "premium_active": premium,
         "ping_roles": ping_roles,
     }
+
+def _uploads_data(guild, settings: dict) -> dict:
+    """Einstellungen für neue YouTube-Videos fürs Dashboard (IDs als Text wie überall)."""
+    channel = guild.get_channel(settings["channel_id"]) if settings["channel_id"] else None
+    return {
+        "videos": settings["videos"],
+        "shorts": settings["shorts"],
+        "ping": settings["ping"],
+        "channel_id": str(settings["channel_id"]) if settings["channel_id"] else None,
+        "channel_name": channel.name if channel else None,
+        "message": settings["message"],
+    }
+
+
+@register_action("stream_alerts", "set-uploads")
+async def set_uploads(ctx: DashCtx) -> dict:
+    """Neue YouTube-Videos: Schalter, Zielkanal (leer = wie die Livestreams) und eigene Nachricht. Alles kostenlos."""
+    guild, guild_id, payload = ctx.guild, ctx.guild_id, ctx.payload
+    monitored_channel_id = parse_id(payload.get("monitored_channel_id"), "monitored_channel_id wird benötigt")
+    switches = {key: payload.get(key) for key in ("videos", "shorts", "ping")}
+    if not all(isinstance(value, bool) for value in switches.values()):
+        raise InvalidRequest("videos, shorts und ping müssen true/false sein")
+
+    sub = await db_stream_alerts.get_subscription(guild_id, monitored_channel_id)
+    monitored = await db_stream_alerts.get_monitored_channel_by_id(monitored_channel_id) if sub else None
+    if sub is None or monitored is None:
+        raise DashboardError("dash_err_sa_not_found")
+    if monitored["platform"] != "youtube":
+        raise InvalidRequest("Neue Videos gibt es nur bei YouTube")
+
+    channel_id = payload.get("channel_id")
+    channel = None
+    if channel_id not in (None, ""):
+        if not str(channel_id).isdigit():
+            raise InvalidRequest("channel_id muss eine ID sein")
+        channel = guild.get_channel(int(channel_id))
+        if channel is None:
+            raise DashboardError("dash_err_channel_gone")
+
+    message = payload.get("message")
+    if message is not None and not isinstance(message, str):
+        raise InvalidRequest("message muss Text sein")
+    message = (message or "").strip() or None
+    if message and len(message) > 200:
+        raise DashboardError("dash_err_sa_message_too_long")
+
+    await db_youtube_uploads.save_settings(
+        sub["id"], **switches, channel_id=channel.id if channel else None, message=message)
+    target = channel or guild.get_channel(sub["channel_id"])
+    return {
+        "monitored_channel_id": monitored_channel_id,
+        "uploads": _uploads_data(guild, await db_youtube_uploads.get_settings(sub["id"])),
+        # Nur wenn Videos überhaupt gepostet werden: Hinweis auf fehlende Rechte im Zielkanal
+        "warning": channel_warning(ctx, target) if target and (switches["videos"] or switches["shorts"]) else None,
+    }
+
 
 @register_action("stream_alerts", "add")
 async def add_alert(ctx: DashCtx) -> dict:

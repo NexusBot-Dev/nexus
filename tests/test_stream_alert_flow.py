@@ -207,11 +207,16 @@ async def test_kick(live, bot, monkeypatch):
 async def test_youtube_ohne_schonfrist(live, bot, monkeypatch):
     monitored = await subscribe(live, "youtube", "UCyt1", "MKBHD")
     await db_stream_alerts.set_youtube_playlist_id(monitored["id"], "UUyt1")
-    status = {"video_id": "v1", "live_broadcast_content": "live", "title": "Live!"}
+    status = {"video_id": "v1", "live_broadcast_content": "live", "title": "Live!", "thumbnail_url": None,
+              "is_stream": True, "duration": 0, "published_at": None, "large_thumbnail_url": None}
 
-    async def video_status(playlist_id):
-        return status
-    monkeypatch.setattr(youtube_module, "get_latest_video_status", video_status)
+    async def recent_uploads(playlist_id, count):
+        return ["v1"]
+
+    async def videos(ids):
+        return {"v1": status}
+    monkeypatch.setattr(youtube_module, "get_recent_uploads", recent_uploads)
+    monkeypatch.setattr(youtube_module, "get_videos", videos)
     poller = object.__new__(youtube_module.YoutubePolling)   # ohne den 15-Minuten-Loop zu starten
     poller.bot = bot
 

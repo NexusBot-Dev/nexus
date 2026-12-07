@@ -3,27 +3,33 @@ import pytest
 
 from cogs.boost_message import BoostMessages
 from cogs.welcome_message import WelcomeMessages
-from database import db_boosts, db_welcome
+from database import db_greetings
 from emojis import NexusEmojis
 from tests.conftest import set_premium, t
 from tests.fakes import FakeInteraction
 from translations import TRANSLATIONS
 
-# (Textpräfix, Cog, Befehl, Lesen, Anlegen)
+# (Textpräfix = Art in greeting_messages, Cog, Befehl)
 PANELS = [
-    ("welcome", WelcomeMessages, "welcome_message", db_welcome.get_welcome_messages, db_welcome.add_welcome_message),
-    ("boost", BoostMessages, "boost_message", db_boosts.get_boost_messages, db_boosts.add_boost_message),
+    ("welcome", WelcomeMessages, "welcome_message"),
+    ("boost", BoostMessages, "boost_message"),
 ]
 IDS = [p[0] for p in PANELS]
 
 
 @pytest.fixture(params=PANELS, ids=IDS)
 def panel(request, bot):
-    key, cog_cls, command, get, add = request.param
+    key, cog_cls, command = request.param
 
     class Panel:
         def __init__(self):
-            self.key, self.get, self.add = key, get, add
+            self.key = key
+
+        async def get(self, guild_id):
+            return await db_greetings.get_messages(guild_id, key)
+
+        async def add(self, guild_id, text):
+            return await db_greetings.add_message(guild_id, key, text)
 
         async def open(self, guild):
             """Befehl ausführen; gibt (Embed, View) der Antwort zurück."""

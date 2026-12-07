@@ -15,6 +15,18 @@ from systems.premium_ui import send_upsell
 
 ALL_TIMEZONES = sorted(list(zoneinfo.available_timezones()))
 
+# Sprachen des Bots: Anzeige im Menü bzw. bei /language und die Bestätigung, jeweils in der neuen Sprache
+LANGUAGES = {
+    "de": ("Deutsch", "🇩🇪", "Sprache auf **Deutsch** gesetzt."),
+    "en": ("English", "🇬🇧", "Language was set to **English**."),
+    "es": ("Español", "🇪🇸", "Idioma cambiado a **Español**."),
+    "pt": ("Português", "🇧🇷", "Idioma alterado para **Português**."),
+}
+
+
+def language_set_message(locale: str) -> str:
+    return f"{NexusEmojis.CHECKMARK} {LANGUAGES.get(locale, LANGUAGES['en'])[2]}"
+
 log = logging.getLogger(__name__)
 
 def _format_module_name(module_key: str, lang: dict) -> str:
@@ -171,6 +183,19 @@ class AdminCommands(commands.Cog):
 
         return choices
 
+    # ─── Sprache ───────────────────────────────────────────────────────────
+
+    @app_commands.command(name="language", description=app_commands.locale_str("cmd_language_desc"))
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.describe(language=app_commands.locale_str("cmd_language_param_desc"))
+    @app_commands.choices(language=[
+        app_commands.Choice(name=f"{flag} {label}", value=code) for code, (label, flag, _msg) in LANGUAGES.items()
+    ])
+    async def language_command(self, interaction: discord.Interaction, language: app_commands.Choice[str]):
+        await interaction.response.defer(ephemeral=True)
+        await db_settings.set_locale(interaction.guild_id, language.value)
+        await interaction.followup.send(language_set_message(language.value), ephemeral=True)
+
     # ─── Support PIN ──────────────────────────────────────────────────────────
 
     @app_commands.command(name="support-pin", description=app_commands.locale_str("cmd_support_pin_desc"))
@@ -206,10 +231,7 @@ class SettingsView(NexusView):
 
     @discord.ui.select(
         options=[
-            discord.SelectOption(label="Deutsch", value="de", emoji="🇩🇪"),
-            discord.SelectOption(label="English", value="en", emoji="🇬🇧"),
-            discord.SelectOption(label="Español", value="es", emoji="🇪🇸"),
-            discord.SelectOption(label="Português", value="pt", emoji="🇧🇷"),
+            discord.SelectOption(label=label, value=code, emoji=flag) for code, (label, flag, _msg) in LANGUAGES.items()
         ],
         row=0
     )
@@ -217,15 +239,7 @@ class SettingsView(NexusView):
         await interaction.response.defer(ephemeral=True, thinking=True)
         locale = select.values[0]
         await db_settings.set_locale(interaction.guild_id, locale)
-
-        msg = {
-            "de": "Sprache auf **Deutsch** gesetzt.",
-            "en": "Language was set to **English**.",
-            "es": "Idioma cambiado a **Español**.",
-            "pt": "Idioma alterado para **Português**.",
-        }.get(locale, "Language was set to **English**.")
-
-        await interaction.followup.send(f"{NexusEmojis.CHECKMARK} {msg}", ephemeral=True)
+        await interaction.followup.send(language_set_message(locale), ephemeral=True)
 
     # row=1: Alle Buttons wandern gemeinsam sauber in die zweite Zeile
     @discord.ui.button(label="Log-Channel ändern", style=discord.ButtonStyle.secondary, row=1)

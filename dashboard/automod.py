@@ -74,20 +74,15 @@ async def toggle_rule(ctx: DashCtx) -> dict:
     if rule_key not in automod_rules.RULE_KINDS:
         raise InvalidRequest(f"Unbekannte Regel: {rule_key!r}")
 
-    lang = await get_lang(guild_id)
-    rule = (await automod_rules.get_nexus_rules(guild, lang)).get(rule_key)
-
-    if rule and rule.enabled:
-        await rule.edit(enabled=False, reason="Nexus Dashboard — deaktiviert")
-        enabled = False
-    else:
-        try:
-            await automod_rules.enable_rule(guild, rule_key, lang, reason="Nexus Dashboard — aktiviert")
-        except automod_rules.ForeignRuleError:
-            raise DashboardError("dash_err_am_foreign_rule") from None
-        except automod_rules.SettingsError as e:
-            raise _settings_error(e) from None
-        enabled = True
+    try:
+        enabled, _ = await automod_rules.toggle_rule(
+            guild, rule_key, await get_lang(guild_id),
+            reason_on="Nexus Dashboard — aktiviert", reason_off="Nexus Dashboard — deaktiviert",
+        )
+    except automod_rules.ForeignRuleError:
+        raise DashboardError("dash_err_am_foreign_rule") from None
+    except automod_rules.SettingsError as e:
+        raise _settings_error(e) from None
 
     # Neuer Zustand, damit das Dashboard ihn übernimmt statt nur seine Anzeige umzudrehen
     # (die Regel kann seit dem Laden der Seite in Discord geändert worden sein)

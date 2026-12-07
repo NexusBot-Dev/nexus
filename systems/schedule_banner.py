@@ -6,11 +6,10 @@ und abgedunkelt als Hintergrund, darauf das Cover unverzerrt links, rechts daneb
 Rechnet nur mit Pillow und ohne geteilten Zustand — läuft in asyncio.to_thread.
 """
 import io
-from pathlib import Path
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+from systems import text_render
 
 WIDTH, HEIGHT = 800, 320
-FONT_PATH = Path(__file__).resolve().parent.parent / "assets" / "BebasNeue-Regular.ttf"
 ACCENT = (45, 226, 200)            # Türkis wie auf der Levelcard
 COVER_SIZE = (600, 800)            # so groß wird das Cover bei Twitch angefordert
 MAX_COVER_PIXELS = 4_000_000       # Schutz gegen übergroße Bilder (Twitch liefert 600×800)
@@ -28,18 +27,10 @@ def _cover(data: bytes) -> Image.Image:
         raise ValueError(f"Cover zu groß: {image.size}")
     return image.convert("RGB")
 
-def fit_text(text: str, max_width: int, max_size: int, min_size: int) -> tuple[ImageFont.FreeTypeFont, str]:
-    """Größte Schrift, in die der Text passt; reicht auch min_size nicht, wird mit „…“ gekürzt."""
-    draw = ImageDraw.Draw(Image.new("L", (1, 1)))
-    for size in range(max_size, min_size - 1, -2):
-        font = ImageFont.truetype(str(FONT_PATH), size)   # je Aufruf neu: FreeType-Schriften nicht zwischen Threads teilen
-        if draw.textlength(text, font=font) <= max_width:
-            return font, text
-    font = ImageFont.truetype(str(FONT_PATH), min_size)
-    trimmed = text
-    while trimmed and draw.textlength(trimmed + "…", font=font) > max_width:
-        trimmed = trimmed[:-1]
-    return font, trimmed.rstrip() + "…"
+def fit_text(text: str, max_width: int, max_size: int, min_size: int) -> tuple[int, str]:
+    """Größte Textgröße, in die der Text passt; reicht auch min_size nicht, wird mit „…“ gekürzt.
+    Fancy-Unicode wird normalisiert, Zeichen ohne Bebas-Glyphe kommen aus Ersatz-Schriften (systems/text_render.py)."""
+    return text_render.fit(text, max_width, max_size, min_size)
 
 def render_banner(cover_bytes: bytes, title: str, subtitle: str) -> bytes:
     """Das fertige Banner als JPEG. title: Spielname, subtitle: z. B. „RUSIRDA · TWITCH.TV/RUSIRDA“."""
@@ -61,12 +52,11 @@ def render_banner(cover_bytes: bytes, title: str, subtitle: str) -> bytes:
 
     text_x = _COVER_X + cover_w + _TEXT_GAP
     text_width = WIDTH - text_x - _RIGHT_MARGIN
-    draw = ImageDraw.Draw(background)
-    title_font, title = fit_text(title.upper(), text_width, 58, 30)
-    sub_font, subtitle = fit_text(subtitle.upper(), text_width, 30, 20)
+    title_size, title = fit_text(text_render.normalize(title).upper(), text_width, 58, 30)
+    sub_size, subtitle = fit_text(text_render.normalize(subtitle).upper(), text_width, 30, 20)
     # An der Grundlinie ausgerichtet: kleiner gesetzte lange Namen stehen so genauso nah über der zweiten Zeile
-    draw.text((text_x, _TITLE_BASELINE), title, font=title_font, fill=(255, 255, 255), anchor="ls")
-    draw.text((text_x, _SUBTITLE_BASELINE), subtitle, font=sub_font, fill=ACCENT, anchor="ls")
+    text_render.draw_text(background, (text_x, _TITLE_BASELINE), title, title_size, (255, 255, 255))
+    text_render.draw_text(background, (text_x, _SUBTITLE_BASELINE), subtitle, sub_size, ACCENT)
 
     out = io.BytesIO()
     background.save(out, "JPEG", quality=90)

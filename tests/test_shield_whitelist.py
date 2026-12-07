@@ -133,7 +133,7 @@ async def test_bot_verlaesst_server_eintrag_weg(cog, guild):
     other = add_bot(guild, "Andere")
     await db_automod.add_shield_whitelist(guild.id, "bot", [mod_bot.id, other.id], guild.owner_id)
 
-    await cog.on_member_remove(mod_bot)
+    await cog.on_raw_member_remove(discord.RawMemberRemoveEvent({"guild_id": str(guild.id), "user": {}}, mod_bot))
     assert (await db_automod.get_shield_whitelist(guild.id)).bots == {other.id}
     rows = await query("SELECT target_id FROM shield_whitelist WHERE guild_id = %s", guild.id)
     assert [r["target_id"] for r in rows] == [other.id]

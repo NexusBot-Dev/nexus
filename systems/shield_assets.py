@@ -10,6 +10,7 @@ import logging
 import discord
 
 from database import db_automod
+from systems import background
 
 log = logging.getLogger(__name__)
 
@@ -47,9 +48,7 @@ async def refresh(guild: discord.Guild, kinds=KINDS, stored: dict[str, tuple[str
 
 
 def refresh_in_background(guild: discord.Guild, kinds=KINDS, stored=None) -> None:
-    task = asyncio.create_task(_safely(refresh(guild, kinds, stored), guild.id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    background.spawn(_safely(refresh(guild, kinds, stored), guild.id), name="shield-assets", group=_tasks)
 
 
 async def _safely(coro, guild_id: int) -> None:

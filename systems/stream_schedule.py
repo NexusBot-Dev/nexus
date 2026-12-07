@@ -25,6 +25,7 @@ from config import DEV_GUILD_ID
 from database import db_content_blocks, db_limits, db_settings, db_stream_alerts, db_stream_schedule
 from emojis import NexusEmojis
 from systems import schedule_banner, schedule_images, twitch_api
+from systems.downloads import read_limited
 from systems.premium import is_premium
 from systems.stream_alert_locks import schedule_lock
 
@@ -254,18 +255,12 @@ class _Images:
 
 
 async def download_image(url: str) -> bytes | None:
-    """Ganze Datei laden — None bei Fehlerstatus oder über MAX_IMAGE_BYTES.
-    Nicht resp.content.read(n): Das liefert nur, was gerade im Puffer liegt (bei großen Bildern ein abgeschnittenes)."""
+    """Ganze Datei laden — None bei Fehlerstatus oder über MAX_IMAGE_BYTES."""
     async with aiohttp.ClientSession() as session:
         async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-            if resp.status != 200 or (resp.content_length or 0) > MAX_IMAGE_BYTES:
+            if resp.status != 200:
                 return None
-            data = bytearray()
-            async for chunk in resp.content.iter_chunked(64 * 1024):
-                data += chunk
-                if len(data) > MAX_IMAGE_BYTES:
-                    return None
-            return bytes(data)
+            return await read_limited(resp, MAX_IMAGE_BYTES)
 
 
 async def sync_channel(guild: discord.Guild, monitored_channel_id: int, broadcaster_id: str,

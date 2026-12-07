@@ -6,6 +6,7 @@ from database import db_settings
 from config import NEXUS_COLOR, DASHBOARD_URL
 from emojis import NexusEmojis
 from cogs.utils import get_lang, MODULE_DISPLAY, CORE_MODULES
+from translations import guild_locale
 from systems.hierarchy import check_bot_hierarchy, get_bot_position_info, can_apply_overwrites, format_issue
 from systems.ui import NexusView, send_ephemeral, error_msg, with_emoji
 
@@ -770,7 +771,7 @@ class RestoreView(SetupStepView):
     @discord.ui.button(label="Restart", style=discord.ButtonStyle.danger)
     async def restart_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer()
-        await db_settings.reset_guild(interaction.guild_id)
+        await db_settings.reset_guild(interaction.guild_id, guild_locale(interaction.guild))
         embed = discord.Embed(
             title=self.lang.get("setup_hello_title", "👋 Hello, I'm Nexus!"),
             description=self.lang.get(
@@ -795,7 +796,7 @@ class SetupCog(commands.Cog):
     @app_commands.default_permissions(manage_guild=True)
     async def setup(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
-        await db_settings.get_or_create_guild(interaction.guild_id)
+        await db_settings.get_or_create_guild(interaction.guild_id, guild_locale(interaction.guild))
         lang = await get_lang(interaction.guild_id)
 
         embed = discord.Embed(

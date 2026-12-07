@@ -4,7 +4,7 @@ import random
 from discord import app_commands
 from discord.ext import commands, tasks
 from datetime import datetime, UTC
-from database import db_settings, db_levels, db_activity
+from database import db_settings, db_levels
 from systems.exp_system import XP_COOLDOWN, CHAT_XP_MAX, has_excluded_role, xp_range_error
 from cogs.utils import post_logging, get_lang, module_required
 from config import NEXUS_FOOTER
@@ -19,6 +19,13 @@ log = logging.getLogger(__name__)
 _xp_cooldown: dict[tuple[int, int], datetime] = {}
 
 class Levels(commands.Cog):
+    # XP von Hand ändern (Mods). /set_level bleibt eigenständig, die Einstellungen (Server verwalten) auch:
+    # Standardrechte gelten immer für die ganze Gruppe.
+    xp = app_commands.Group(
+        name="xp", description=app_commands.locale_str("cmd_xp_desc"),
+        default_permissions=discord.Permissions(moderate_members=True),
+    )
+
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
@@ -165,11 +172,6 @@ class Levels(commands.Cog):
             if result is None:
                 return
 
-            if settings["shop_enabled"]:
-                points_min, points_max = settings["points_min"], settings["points_max"]
-                points_amount = random.randint(min(points_min, points_max), max(points_min, points_max))
-                await db_activity.add_points(message.guild.id, message.author.id, points_amount)
-
             if result["new_level"] > result["old_level"]:
                 lang = await get_lang(message.guild.id)
                 await self._handle_level_up(
@@ -304,8 +306,7 @@ class Levels(commands.Cog):
             ephemeral=True,
         )
 
-    @app_commands.command(name="add_xp", description=app_commands.locale_str("cmd_add_xp_desc"))
-    @app_commands.default_permissions(moderate_members=True)
+    @xp.command(name="add", description=app_commands.locale_str("cmd_xp_add_desc"))
     @app_commands.describe(
         amount=app_commands.locale_str("cmd_amount_desc"),
         member=app_commands.locale_str("cmd_member_desc")
@@ -350,8 +351,7 @@ class Levels(commands.Cog):
             ephemeral=True,
         )
 
-    @app_commands.command(name="remove_xp", description=app_commands.locale_str("cmd_remove_xp_desc"))
-    @app_commands.default_permissions(moderate_members=True)
+    @xp.command(name="remove", description=app_commands.locale_str("cmd_xp_remove_desc"))
     @app_commands.describe(
         amount=app_commands.locale_str("cmd_remove_amount_desc"),
         member=app_commands.locale_str("cmd_member_desc")
@@ -395,8 +395,49 @@ class Levels(commands.Cog):
             ephemeral=True,
         )
 
-    @app_commands.command(name="wipe_xp", description=app_commands.locale_str("cmd_wipe_xp_desc"))
-    @app_commands.default_permissions(moderate_members=True)
+    @xp.command(name="set", description=app_commands.locale_str("cmd_xp_set_desc"))
+    @app_commands.describe(
+        amount=app_commands.locale_str("cmd_set_amount_desc"),
+        member=app_commands.locale_str("cmd_member_desc")
+    )
+    @module_required("levels")
+    async def set_xp(
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member,
+        amount: app_commands.Range[int, 0, 1_000_000],
+    ):
+        await interaction.response.defer(ephemeral=True)
+        data = await db_levels.set_xp_mod(interaction.guild_id, member.id, amount)
+        lang = await get_lang(interaction.guild_id)
+
+        await self._handle_level_up(
+            interaction.guild, member, interaction.channel,
+            {"old_level": data["old_level"], "new_level": data["new_level"]}, lang,
+        )
+        await post_logging(
+            self.bot,
+            guild_id=interaction.guild_id,
+            title=lang.get("log_set_xp", "{mod} set the XP of {target} to {amount}.").format(
+                mod=interaction.user,
+                target=member,
+                amount=amount,
+            ),
+            lang=lang,
+            moderator=interaction.user,
+            target=member,
+            color=discord.Color.blue(),
+        )
+        await interaction.followup.send(
+            lang.get("set_xp_success", "{user} now has **{xp} XP** (Level {level}).").format(
+                user=member.mention,
+                xp=data["xp"],
+                level=data["new_level"],
+            ),
+            ephemeral=True,
+        )
+
+    @xp.command(name="wipe", description=app_commands.locale_str("cmd_xp_wipe_desc"))
     @app_commands.describe(
         member=app_commands.locale_str("cmd_member_desc")
     )

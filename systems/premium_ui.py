@@ -18,6 +18,7 @@ PERK_LIMITS = (
     # (Limit-Key,             Text-Key,                      Fallback,                    Emoji)
     ("saved_embeds",          "premium_perk_embeds",         "{emoji} Saved embeds",      "📋"),
     ("ticket_categories",     "premium_perk_tickets",        "{emoji} Ticket categories", NexusEmojis.Modules.TICKET),
+    ("ticket_forms",          "premium_perk_ticket_forms",   "{emoji} Ticket forms",      "📝"),
     ("welcome_messages",      "premium_perk_welcome",        "{emoji} Welcome messages",  "👋"),
     ("boost_messages",        "premium_perk_boosts",         "{emoji} Boost messages",    NexusEmojis.Modules.BOOST),
     ("stream_alerts_twitch",  "premium_perk_alerts_twitch",  "{emoji} Twitch alerts",     NexusEmojis.Integrations.TWITCH),

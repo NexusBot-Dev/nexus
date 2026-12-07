@@ -4,7 +4,7 @@ import io
 import pytest
 from PIL import Image
 
-from systems import schedule_banner, twitch_api
+from systems import schedule_banner, text_render, twitch_api
 from tests.stream_schedule_fakes import cover
 
 RED = (200, 40, 40)
@@ -29,14 +29,27 @@ def test_cover_unverzerrt_links_und_text_rechts():
 
 def test_lange_namen_werden_kleiner_und_notfalls_gekuerzt():
     width = 400
-    font, text = schedule_banner.fit_text("GTA V", width, 58, 30)
-    assert (font.size, text) == (58, "GTA V")
-    font, text = schedule_banner.fit_text("TOM CLANCY'S RAINBOW SIX SIEGE X", width, 58, 30)
-    assert text == "TOM CLANCY'S RAINBOW SIX SIEGE X" and font.size < 58
-    font, text = schedule_banner.fit_text("X" * 200, width, 58, 30)
-    assert text.endswith("…") and font.size == 30
-    assert font.getlength(text) <= width
+    size, text = schedule_banner.fit_text("GTA V", width, 58, 30)
+    assert (size, text) == (58, "GTA V")
+    size, text = schedule_banner.fit_text("TOM CLANCY'S RAINBOW SIX SIEGE X", width, 58, 30)
+    assert text == "TOM CLANCY'S RAINBOW SIX SIEGE X" and size < 58
+    size, text = schedule_banner.fit_text("X" * 200, width, 58, 30)
+    assert text.endswith("…") and size == 30
+    assert text_render.text_width(text, size) <= width
     render(title="X" * 200)   # rechnet ohne Fehler
+
+
+def test_titel_und_untertitel_mit_ersatz_schriften(monkeypatch):
+    calls = []
+    real = text_render.draw_text
+
+    def record(image, position, text, size, fill):
+        calls.append((text, fill))
+        return real(image, position, text, size, fill)
+    monkeypatch.setattr(text_render, "draw_text", record)
+    image = render(title="原神 \uff27\uff45\uff4e\uff53\uff48\uff49\uff4e 🎮", subtitle="さくら · kick.com/sakura")
+    assert calls == [("原神 GENSHIN 🎮", (255, 255, 255)), ("さくら · KICK.COM/SAKURA", schedule_banner.ACCENT)]
+    assert image.size == (800, 320)
 
 
 def test_kein_bild_oder_zu_gross_wird_abgelehnt(monkeypatch):

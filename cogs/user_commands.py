@@ -5,7 +5,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from config import INVITE_URL, NEXUS_FOOTER
-from database import db_giveaways, db_levels, db_settings, db_activity
+from database import db_giveaways, db_levels, db_settings
 from emojis import NexusEmojis
 from systems.card_generator import AVATAR_SIZE, generate_rank_card
 from systems.exp_system import xp_for_level
@@ -46,9 +46,8 @@ class DeleteDataConfirmView(discord.ui.View):
 
         await interaction.response.defer(ephemeral=True)
         async with asyncio.TaskGroup() as tg:
-            tg.create_task(db_levels.wipe_xp(interaction.guild_id, interaction.user.id))
+            tg.create_task(db_levels.delete_user(interaction.guild_id, interaction.user.id))
             tg.create_task(db_giveaways.delete_user(interaction.guild_id, interaction.user.id))
-            tg.create_task(db_activity.delete_user(interaction.guild_id, interaction.user.id))
 
         embed = discord.Embed(
             title=self.lang.get("delete_data_title", "🗑️ Data deleted"),

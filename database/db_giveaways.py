@@ -139,3 +139,15 @@ async def get_giveaways_overview(guild_id: int, running: bool, limit: int = 25) 
                 (guild_id, limit),
             )
             return await cur.fetchall()
+
+async def count_entries_by_user(guild_id: int) -> dict[int, int]:
+    """Anzahl der Giveaway-Teilnahmen je User auf dem Server."""
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                """SELECT ge.user_id, COUNT(*) FROM giveaway_entries ge
+                   INNER JOIN giveaways g ON g.id = ge.giveaway_id
+                   WHERE g.guild_id = %s GROUP BY ge.user_id""",
+                (guild_id,),
+            )
+            return {user_id: count for user_id, count in await cur.fetchall()}

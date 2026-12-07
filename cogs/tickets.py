@@ -1,15 +1,18 @@
 import logging
+import math
 import re
 import io
+import time
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
-from database import db_settings, db_ticket_categories, db_tickets, db_limits, db_support, db_ticket_settings
+from database import db_settings, db_ticket_categories, db_ticket_forms, db_tickets, db_limits, db_support, db_ticket_settings
 from systems.premium import is_premium
 from cogs.utils import get_lang, module_required, get_member_safe
-from config import NEXUS_COLOR, NEXUS_FOOTER
+from config import DASHBOARD_URL, NEXUS_COLOR, NEXUS_FOOTER
 from emojis import NexusEmojis
 from systems.hierarchy import can_apply_overwrites, can_use_channel, format_issue
+from systems.ticket_forms import add_form_items, post_files, read_answers, split_by_size
 from systems.ticket_panel import PANEL_SELECT_ID, PanelError, publish_panel, refresh_panel, import_panel, reset_panel_select
 from systems.ui import NexusView, NexusModal, error_msg, report_interaction_error, with_emoji
 from systems.premium_ui import send_upsell
@@ -220,7 +223,8 @@ class RoleSelectView(NexusView):
 
 # ─── /edit_category — Übersichts-Embed + Hauptmenü ───────────────────────────
 
-def _category_overview_embed(category: dict, role_ids: list[int], lang: dict, color: int) -> discord.Embed:
+def _category_overview_embed(category: dict, role_ids: list[int], lang: dict, color: int,
+                             form_name: str | None = None) -> discord.Embed:
     embed = discord.Embed(
         title=lang.get("ticket_edit_category_title", "{setting} Edit category: {name}").format(setting=NexusEmojis.Modules.SETTINGS, name=category["name"]),
         color=color,
@@ -234,8 +238,24 @@ def _category_overview_embed(category: dict, role_ids: list[int], lang: dict, co
         value=roles_display,
         inline=False,
     )
+    form_display = f"**{form_name}**" if form_name else lang.get("ticket_edit_form_default", "*Default question*")
+    embed.add_field(
+        name=lang.get("ticket_edit_form_field", "📝 Form"),
+        value=form_display + "\n" + lang.get(
+            "ticket_edit_form_hint", "Forms are created and assigned in the [dashboard]({url})."
+        ).format(url=DASHBOARD_URL),
+        inline=False,
+    )
     embed.set_footer(text=f"Nexus • Ticket-Kategorie #{category['id']}")
     return embed
+
+
+async def _category_overview(category: dict, guild_id: int, lang: dict) -> discord.Embed:
+    """Übersicht für /edit_category: Rollen und Formular frisch aus der DB."""
+    role_ids = await db_ticket_categories.get_category_roles(category["id"])
+    form = await db_ticket_forms.get_form(category["form_id"], guild_id) if category.get("form_id") else None
+    color = await db_settings.get_color(guild_id)
+    return _category_overview_embed(category, role_ids, lang, color, form["name"] if form else None)
 
 class CategoryEditView(NexusView):
     """
@@ -272,10 +292,8 @@ class CategoryEditView(NexusView):
             self.stop()
             await interaction.edit_original_response(content=_category_gone_text(self.lang), embed=None, view=None)
             return
-        role_ids = await db_ticket_categories.get_category_roles(self.category_id)
-        color    = await db_settings.get_color(interaction.guild_id)
         await interaction.edit_original_response(
-            embed=_category_overview_embed(category, role_ids, self.lang, color),
+            embed=await _category_overview(category, interaction.guild_id, self.lang),
             view=self,
         )
 
@@ -476,13 +494,11 @@ class DeleteCategoryConfirmView(NexusView):
         if category is None:
             await interaction.followup.send(_category_gone_text(self.lang), ephemeral=True)
             return
-        role_ids = await db_ticket_categories.get_category_roles(self.category_id)
-        color    = await db_settings.get_color(interaction.guild_id)
         await self.show(
             interaction,
             CategoryEditView(self.category_id, self.lang),
             content=None,
-            embed=_category_overview_embed(category, role_ids, self.lang, color),
+            embed=await _category_overview(category, interaction.guild_id, self.lang),
         )
 
 # ─── Ticket-Panel — Text speichern, bestehendes Panel bearbeiten ─────────────
@@ -583,11 +599,20 @@ class TicketSettingsView(NexusView):
 # ─── Ticket-Erstellung — Problem-Modal + Channel-Erstellung ──────────────────
 
 class TicketProblemModal(NexusModal):
-    def __init__(self, category_id: int, category_name: str, lang: dict):
-        super().__init__(lang, title=lang.get("ticket_problem_modal_title", "Create Ticket"))
+    """Fragen beim Öffnen: die Standardfrage oder das Formular der Kategorie (systems/ticket_forms.py).
+    Das Formular wird beim Öffnen des Modals gelesen; die Antworten passen also immer zu den gezeigten Fragen."""
+
+    def __init__(self, category_id: int, category_name: str, lang: dict, form: dict | None = None):
+        title = form["title"] if form else lang.get("ticket_problem_modal_title", "Create Ticket")
+        super().__init__(lang, title=title)
         self.category_id   = category_id
         self.category_name = category_name
+        self.form_items = None
+        self.description_input = None
 
+        if form and form["fields"]:
+            self.form_items = add_form_items(self, form["fields"])
+            return
         self.description_input = discord.ui.TextInput(
             label=lang.get("ticket_problem_label", "Describe your issue"),
             style=discord.TextStyle.paragraph,
@@ -633,6 +658,10 @@ class TicketProblemModal(NexusModal):
                 ).format(channel_id=existing["channel_id"])),
                 ephemeral=True,
             )
+            return
+
+        # Zwei offene Modals (oder mehrere Kategorien) dürfen die Pause nicht umgehen
+        if await _send_cooldown_notice(interaction, lang, followup=True):
             return
 
         discord_category = guild.get_channel(category_data["category_channel_id"])
@@ -713,15 +742,26 @@ class TicketProblemModal(NexusModal):
             except discord.HTTPException:
                 pass
             raise
+        _mark_ticket_opened(guild.id, interaction.user.id)
 
         intro_embed = discord.Embed(
             title=lang.get("ticket_created_intro_title", "🎫 Ticket #{number}").format(number=ticket_number),
-            description=self.description_input.value,
+            description=self.description_input.value if self.description_input is not None else None,
             color=await db_settings.get_color(guild.id),
             timestamp=discord.utils.utcnow(),
         )
         intro_embed.set_author(name=str(interaction.user), icon_url=interaction.user.display_avatar.url)
         intro_embed.set_footer(text=self.category_name)
+
+        attachments: list[discord.Attachment] = []
+        if self.form_items is not None:
+            answers, uploaded, skipped = read_answers(self.form_items, lang)
+            for question, answer in answers:
+                intro_embed.add_field(name=question, value=answer, inline=False)
+            attachments, too_big = split_by_size(uploaded, guild.filesize_limit)
+            skipped += too_big
+            if skipped:
+                intro_embed.add_field(**_skipped_files_field(skipped, lang), inline=False)
 
         role_mentions = " ".join(f"<@&{rid}>" for rid in role_ids)
         try:
@@ -744,9 +784,58 @@ class TicketProblemModal(NexusModal):
         log.info("Ticket #%s (%s) für %s in Kategorie '%s' auf %s erstellt.",
                   ticket_number, ticket_channel.id, interaction.user, self.category_name, guild.name)
 
+        # Dateien erst danach: Sie können auf einen freien Platz warten (post_files), das Ticket nicht
+        failed = await post_files(ticket_channel, attachments, guild.filesize_limit)
+        if failed:
+            try:
+                await ticket_channel.send(embed=discord.Embed(color=intro_embed.color).add_field(
+                    **_skipped_files_field(failed, lang), inline=False))
+            except discord.HTTPException as e:
+                log.warning("Hinweis auf fehlende Dateien in %s nicht gepostet: %s", ticket_channel.id, e)
+
+
+def _skipped_files_field(names: list[str], lang: dict) -> dict:
+    return {
+        "name": with_emoji(NexusEmojis.WARNING, lang.get("ticket_form_files_skipped", "Files not attached")),
+        "value": ", ".join(names)[:1024],
+    }
+
 # (guild_id, user_id, category_id), für die gerade ein Ticket angelegt wird — zwei
 # gleichzeitig offene Modals (z.B. Handy + PC) dürfen nicht zwei Tickets erzeugen
 _creating_tickets: set[tuple[int, int, int]] = set()
+
+# Pause nach dem Öffnen eines Tickets, pro Mitglied und Server über alle Kategorien: bremst Kanal-Spam und
+# viele gleichzeitige Datei-Uploads. Nur im Arbeitsspeicher, nach einem Neustart beginnt sie neu.
+TICKET_COOLDOWN_SECONDS = 60
+_last_ticket_opened: dict[tuple[int, int], float] = {}
+
+
+def _cooldown_remaining(guild_id: int, user_id: int) -> int:
+    last = _last_ticket_opened.get((guild_id, user_id))
+    if last is None:
+        return 0
+    return max(0, math.ceil(TICKET_COOLDOWN_SECONDS - (time.monotonic() - last)))
+
+
+def _mark_ticket_opened(guild_id: int, user_id: int) -> None:
+    now = time.monotonic()
+    for key in [k for k, at in _last_ticket_opened.items() if now - at >= TICKET_COOLDOWN_SECONDS]:
+        del _last_ticket_opened[key]
+    _last_ticket_opened[(guild_id, user_id)] = now
+
+
+async def _send_cooldown_notice(interaction: discord.Interaction, lang: dict, *, followup: bool) -> bool:
+    """True (und Hinweis gesendet), wenn das Mitglied noch warten muss."""
+    remaining = _cooldown_remaining(interaction.guild_id, interaction.user.id)
+    if not remaining:
+        return False
+    message = error_msg(lang.get(
+        "ticket_cooldown", "Please wait {seconds} seconds before opening another ticket.").format(seconds=remaining))
+    if followup:
+        await interaction.followup.send(message, ephemeral=True)
+    else:
+        await interaction.response.send_message(message, ephemeral=True)
+    return True
 
 def _ticket_matches(ticket: dict | None, interaction: discord.Interaction) -> bool:
     """Die Ticket-ID kommt aus der custom_id — sicherstellen, dass das Ticket wirklich
@@ -1180,12 +1269,9 @@ class Tickets(commands.Cog):
             )
             return
 
-        role_ids = await db_ticket_categories.get_category_roles(category)
-        color    = await db_settings.get_color(interaction.guild_id)
-
         view = CategoryEditView(category, lang)
         await interaction.followup.send(
-            embed=_category_overview_embed(category_data, role_ids, lang, color),
+            embed=await _category_overview(category_data, interaction.guild_id, lang),
             view=view,
             ephemeral=True,
         )
@@ -1337,7 +1423,11 @@ class Tickets(commands.Cog):
             )
             return
 
-        await interaction.response.send_modal(TicketProblemModal(category_id, category_data["name"], lang))
+        if await _send_cooldown_notice(interaction, lang, followup=False):
+            return
+
+        form = await db_ticket_forms.get_form(category_data["form_id"], interaction.guild_id) if category_data.get("form_id") else None
+        await interaction.response.send_modal(TicketProblemModal(category_id, category_data["name"], lang, form))
 
     async def _handle_ticket_component(self, interaction: discord.Interaction, custom_id: str, lang: dict):
         # ── Panel-Button: neues Ticket öffnen ──

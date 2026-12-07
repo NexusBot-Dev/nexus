@@ -9,7 +9,7 @@ from typing import Literal
 from database import db_settings
 from database import db_automod
 from cogs.utils import get_lang, get_member_safe
-from systems import shield_assets, shield_prompts, shield_whitelist
+from systems import background, shield_assets, shield_prompts, shield_whitelist
 from systems.ui import with_emoji
 from systems.timeouts import MAX_TIMEOUT, timeout_until
 from emojis import NexusEmojis
@@ -159,18 +159,7 @@ def calculate_score(guild: discord.Guild, user_actions: list[dict]) -> dict:
 _background_tasks: set[asyncio.Task] = set()
 
 def _fire_and_forget(coro) -> asyncio.Task:
-    task = asyncio.create_task(coro)
-    _background_tasks.add(task)
-    task.add_done_callback(_on_background_task_done)
-    return task
-
-def _on_background_task_done(task: asyncio.Task) -> None:
-    _background_tasks.discard(task)
-    if task.cancelled():
-        return
-    exc = task.exception()
-    if exc:
-        log.error("[SHIELD] Fehler in einem Hintergrund-Task: %s", exc, exc_info=exc)
+    return background.spawn(coro, name="shield", group=_background_tasks)
 
 # ─── Shield Response Helpers ─────────────────────────────────────────────────
 
@@ -765,10 +754,11 @@ class Shield(commands.Cog):
             shield_assets.refresh_in_background(after, images, stored)
 
     @commands.Cog.listener()
-    async def on_member_remove(self, member: discord.Member):
-        # Bot verlässt den Server → Whitelist-Eintrag weg; kommt er wieder, wird neu entschieden
-        if member.bot:
-            await shield_whitelist.forget(member.guild.id, member.id)
+    async def on_raw_member_remove(self, payload: discord.RawMemberRemoveEvent):
+        # Bot verlässt den Server → Whitelist-Eintrag weg; kommt er wieder, wird neu entschieden.
+        # Raw: on_member_remove käme nur für Mitglieder im Cache (Mitgliederlisten werden nicht vorab geladen)
+        if payload.user.bot:
+            await shield_whitelist.forget(payload.guild_id, payload.user.id)
 
     # ─── Rückfragen zur Whitelist, wenn ein Bot Mod-Rechte bekommt (systems/shield_prompts.py) ─────
 

@@ -3,6 +3,8 @@
 Der Umbau darf am Aussehen nichts ändern: Die alten Embed-Funktionen von Twitch, Kick und YouTube (Stand 5061202)
 stehen hier unverändert als Vorlage, und das neue Embed muss für dieselben Daten genau gleich aussehen.
 """
+import logging
+
 import discord
 import pytest
 
@@ -220,11 +222,16 @@ async def test_ende_loescht_nicht_den_stand_eines_neuen_streams(live):
 async def test_youtube_stand_und_ende(live, bot, monkeypatch):
     monitored = await subscribe(live, "youtube", "UCyt1", "MKBHD")
     await db_stream_alerts.set_youtube_playlist_id(monitored["id"], "UUyt1")
-    status = {"video_id": "v1", "live_broadcast_content": "live", "title": "Live!", "thumbnail_url": "https://i.ytimg.com/v1.jpg"}
+    status = {"video_id": "v1", "live_broadcast_content": "live", "title": "Live!", "thumbnail_url": "https://i.ytimg.com/v1.jpg",
+              "is_stream": True, "duration": 0, "published_at": None, "large_thumbnail_url": None}
 
-    async def video_status(playlist_id):
-        return status
-    monkeypatch.setattr(youtube_module, "get_latest_video_status", video_status)
+    async def recent_uploads(playlist_id, count):
+        return ["v1"]
+
+    async def videos(ids):
+        return {"v1": status}
+    monkeypatch.setattr(youtube_module, "get_recent_uploads", recent_uploads)
+    monkeypatch.setattr(youtube_module, "get_videos", videos)
     poller = object.__new__(youtube_module.YoutubePolling)
     poller.bot = bot
 
@@ -249,15 +256,28 @@ async def test_alert_geht_raus_auch_wenn_speichern_scheitert(live, bot, monkeypa
 # ── Kick-Vorschaubild ────────────────────────────────────────────────────────────────────────────
 
 IMAGE = b"\x00" * 6000   # > 5 KB: gilt als fertiges Bild
+THUMB = "https://web.kick.com/api/v1/channels/15975922/thumbnail.jpeg?height=720"   # so liefert Kick es
+
+
+class FakeContent:
+    def __init__(self, body: bytes):
+        self.body = body
+
+    async def read(self, n):
+        return self.body[:n]
+
+    async def iter_chunked(self, n):
+        for i in range(0, len(self.body), n):
+            yield self.body[i:i + n]
 
 
 class FakeResponse:
     status = 200
+    url = None
+    redirect_to = None   # Weiterleitung: Adresse, bei der die Antwort am Ende herauskommt
     headers = {"Content-Type": "image/webp", "Content-Length": str(len(IMAGE))}
     content_length = len(IMAGE)
-
-    async def read(self):
-        return IMAGE
+    content = FakeContent(IMAGE)
 
     async def __aenter__(self):
         return self
@@ -270,8 +290,13 @@ class FakeSession:
     def __init__(self, *args, **kwargs):
         pass
 
+    requested: list[str] = []
+
     def get(self, url, **kwargs):
-        return FakeResponse()
+        FakeSession.requested.append(url)
+        resp = FakeResponse()
+        resp.url = FakeResponse.redirect_to or url   # aiohttp: resp.url ist die Adresse nach Weiterleitungen
+        return resp
 
     async def __aenter__(self):
         return self
@@ -281,13 +306,20 @@ class FakeSession:
 
 
 @pytest.fixture
-def kick_thumbnail(live, bot, monkeypatch):
+def thumbnail():
+    """Vorschaubild-Adresse, die Kicks Livestream-API liefert (im Test änderbar)."""
+    return {"url": THUMB}
+
+
+@pytest.fixture
+def kick_thumbnail(live, bot, monkeypatch, thumbnail):
     """Kick-Alert mit Vorschaubild; S3 ist sofort fertig, die 45 s Wartezeit entfallen."""
     async def details(broadcaster_id):
-        return {"title": "Kick-Stream", "category": {"id": 15, "name": "Slots"}, "thumbnail": "https://images.kick.com/t.webp",
+        return {"title": "Kick-Stream", "category": {"id": 15, "name": "Slots"}, "thumbnail": thumbnail["url"],
                 "broadcaster_user": {"profile_picture": "https://files.kick.com/a.webp"}}
     monkeypatch.setattr(kick_module.systems.kick_api, "get_kick_livestream", details)
     monkeypatch.setattr(kick_module.aiohttp, "ClientSession", FakeSession)
+    monkeypatch.setattr(FakeSession, "requested", [])
 
     async def no_wait(seconds):
         return None
@@ -351,4 +383,120 @@ async def test_vorschaubild_ohne_gespeicherten_stand(live, kick_thumbnail):
     await kick.kick_process_notification({"broadcaster": {"user_id": "k-1"}, "is_live": True})
     await query("DELETE FROM live_streams WHERE monitored_channel_id = %s", monitored["id"])
     await tasks[0]
+    assert edits(live) == []
+
+
+async def test_vorschaubild_ohne_content_length_ueber_grenze(live, kick_thumbnail, monkeypatch):
+    """Ohne Content-Length greift die Grenze beim Lesen — das Bild wird verworfen, nicht ganz geladen."""
+    kick, tasks = kick_thumbnail
+    monkeypatch.setattr(FakeResponse, "headers", {"Content-Type": "image/webp"})
+    monkeypatch.setattr(FakeResponse, "content_length", None)
+    monkeypatch.setattr(kick_module, "MAX_THUMBNAIL_BYTES", len(IMAGE) - 1)
+    await subscribe(live, "kick", "k-1", "Trainwreck")
+    await kick.kick_process_notification({"broadcaster": {"user_id": "k-1"}, "is_live": True})
+    await tasks[0]
+    assert edits(live) == []
+
+
+async def test_vorschaubild_ohne_content_length_unter_grenze(live, kick_thumbnail, monkeypatch):
+    kick, tasks = kick_thumbnail
+    monkeypatch.setattr(FakeResponse, "headers", {"Content-Type": "image/webp"})
+    monkeypatch.setattr(FakeResponse, "content_length", None)
+    await subscribe(live, "kick", "k-1", "Trainwreck")
+    await kick.kick_process_notification({"broadcaster": {"user_id": "k-1"}, "is_live": True})
+    await tasks[0]
+    [(_, _, kwargs)] = edits(live)
+    [file] = kwargs["attachments"]
+    assert file.fp.read() == IMAGE
+
+
+# ── Kick-Vorschaubild: nur von web.kick.com ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("url", [
+    THUMB,
+    "https://web.kick.com/api/v1/channels/1/thumbnail.jpeg",
+    "https://WEB.KICK.COM/x.jpeg",
+])
+def test_kick_thumbnail_erlaubt(url):
+    assert kick_module.is_kick_thumbnail_url(url)
+
+
+@pytest.mark.parametrize("url", [
+    None, 123, "", "web.kick.com/x.jpeg",
+    "http://web.kick.com/x.jpeg",
+    "https://images.kick.com/x.jpeg",
+    "https://web.kick.com.evil.example/x.jpeg",
+    "https://evil.example/web.kick.com/x.jpeg",
+    "https://web.kick.com:8443/x.jpeg",
+    "https://web.kick.com:abc/x.jpeg",
+    "https://user@web.kick.com/x.jpeg",
+    "https://user:pw@web.kick.com/x.jpeg",
+    "https://:pw@web.kick.com/x.jpeg",
+    "https://127.0.0.1/x.jpeg",
+    "file:///etc/passwd",
+])
+def test_kick_thumbnail_abgelehnt(url):
+    assert not kick_module.is_kick_thumbnail_url(url)
+
+
+async def test_vorschaubild_von_fremdem_host_wird_nicht_geladen(live, kick_thumbnail, thumbnail, caplog):
+    kick, tasks = kick_thumbnail
+    thumbnail["url"] = "https://intern.example/geheim.jpeg"
+    await subscribe(live, "kick", "k-1", "Trainwreck")
+    with caplog.at_level(logging.WARNING, logger=kick_module.log.name):
+        await kick.kick_process_notification({"broadcaster": {"user_id": "k-1"}, "is_live": True})
+    assert len(sent(live)) == 1   # Alert geht trotzdem raus, nur ohne Vorschaubild
+    assert tasks == []
+    assert FakeSession.requested == []
+    assert "unerwarteter Adresse" in caplog.text and "intern.example" in caplog.text
+
+
+async def test_vorschaubild_wird_von_web_kick_com_geladen(live, kick_thumbnail):
+    kick, tasks = kick_thumbnail
+    await subscribe(live, "kick", "k-1", "Trainwreck")
+    await kick.kick_process_notification({"broadcaster": {"user_id": "k-1"}, "is_live": True})
+    await tasks[0]
+    assert FakeSession.requested == [THUMB, THUMB]   # Prüfen, dann Laden
+    assert len(edits(live)) == 1
+
+
+async def test_weiterleitung_ohne_https_wird_verworfen(live, kick_thumbnail, monkeypatch, caplog):
+    kick, tasks = kick_thumbnail
+    monkeypatch.setattr(FakeResponse, "redirect_to", "http://web.kick.com/x.jpeg")
+    await subscribe(live, "kick", "k-1", "Trainwreck")
+    await kick.kick_process_notification({"broadcaster": {"user_id": "k-1"}, "is_live": True})
+    with caplog.at_level(logging.WARNING, logger=kick_module.log.name):
+        await tasks[0]
+    assert edits(live) == []
+    assert FakeSession.requested == [THUMB]   # nach der ersten Antwort abgebrochen
+    assert "ohne https" in caplog.text
+
+
+async def test_weiterleitung_auf_anderen_host_wird_geloggt(live, kick_thumbnail, monkeypatch, caplog):
+    """Kick darf intern weiterleiten (z. B. auf S3) — der Host landet im Log, damit er auffällt."""
+    kick, tasks = kick_thumbnail
+    monkeypatch.setattr(FakeResponse, "redirect_to", "https://bucket.s3.example/x.jpeg")
+    await subscribe(live, "kick", "k-1", "Trainwreck")
+    await kick.kick_process_notification({"broadcaster": {"user_id": "k-1"}, "is_live": True})
+    with caplog.at_level(logging.INFO, logger=kick_module.log.name):
+        await tasks[0]
+    assert len(edits(live)) == 1
+    assert "weitergeleitet auf bucket.s3.example" in caplog.text
+
+
+async def test_weiterleitung_ohne_https_erst_beim_laden(live, kick_thumbnail, monkeypatch):
+    """Auch der eigentliche Download prüft das Ziel, nicht nur die Prüfung davor."""
+    kick, tasks = kick_thumbnail
+    real_get = FakeSession.get
+
+    def get(self, url, **kwargs):
+        resp = real_get(self, url, **kwargs)
+        if len(FakeSession.requested) == 2:
+            resp.url = "http://web.kick.com/x.jpeg"
+        return resp
+    monkeypatch.setattr(FakeSession, "get", get)
+    await subscribe(live, "kick", "k-1", "Trainwreck")
+    await kick.kick_process_notification({"broadcaster": {"user_id": "k-1"}, "is_live": True})
+    await tasks[0]
+    assert len(FakeSession.requested) == 2
     assert edits(live) == []

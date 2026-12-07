@@ -1,15 +1,15 @@
 """Panel für eigene Bot-Nachrichten in Discord: anlegen, bearbeiten, löschen.
 
 Gemeinsamer Ablauf für /welcome_message und /boost_message — die beiden unterscheiden sich nur in
-Datenbank-Funktionen, Modul, Limit und Texten (MessageKind). Die Texte heißen <key>_msg_<name>,
-z. B. welcome_msg_panel_title bzw. boost_msg_panel_title.
+Art (greeting_messages.kind), Modul, Limit und Texten (MessageKind). Die Texte heißen <key>_msg_<name>,
+z. B. welcome_msg_panel_title bzw. boost_msg_panel_title. Der Button „Aussehen“ öffnet systems/greeting_panel.py.
 """
 import discord
 from dataclasses import dataclass
-from collections.abc import Awaitable, Callable
-from database import db_limits, db_settings
+from database import db_greetings, db_limits, db_settings
 from emojis import NexusEmojis
 from systems.premium import is_premium
+from systems.greeting_panel import open_style_panel
 from systems.premium_ui import send_upsell
 from systems.ui import NexusModal, NexusView, with_emoji
 
@@ -19,10 +19,7 @@ class MessageKind:
     key: str                                   # Textpräfix: "welcome" → welcome_msg_*
     limit_key: str                             # Eintrag in feature_limits, z. B. "welcome_messages"
     upsell: str                                # Premium-Hinweis (systems/premium_ui), z. B. "welcome_limit"
-    get: Callable[[int], Awaitable[list[dict]]]                 # (guild_id) -> Nachrichten
-    add: Callable[[int, str], Awaitable[int]]                   # (guild_id, text)
-    update: Callable[[int, int, str], Awaitable[bool]]          # (message_id, guild_id, text)
-    delete: Callable[[int, int], Awaitable[bool]]               # (message_id, guild_id)
+    greeting_kind: str                         # Art in greeting_messages/greeting_settings (welcome/boost)
     fallbacks: dict[str, str]                  # englische Ersatztexte, falls ein Text fehlt
 
     def text(self, lang: dict, name: str) -> str:
@@ -71,10 +68,12 @@ class MessageModal(NexusModal):
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         if self.message_id is None:
-            await self.kind.add(self.guild_id, self.message_input.value)
+            await db_greetings.add_message(self.guild_id, self.kind.greeting_kind, self.message_input.value)
             name = "added"
         else:
-            await self.kind.update(self.message_id, self.guild_id, self.message_input.value)
+            await db_greetings.update_message(
+                self.guild_id, self.kind.greeting_kind, self.message_id, self.message_input.value,
+            )
             name = "updated"
         await interaction.followup.send(
             self.kind.text(self.lang, name).format(nexus_checkmark=NexusEmojis.CHECKMARK), ephemeral=True,
@@ -126,7 +125,7 @@ class DeleteConfirmView(NexusView):
     @discord.ui.button(style=discord.ButtonStyle.danger)
     async def confirm_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer()
-        await self.kind.delete(self.message_id, self.guild_id)
+        await db_greetings.delete_message(self.guild_id, self.kind.greeting_kind, self.message_id)
         await interaction.edit_original_response(
             content=self.kind.text(self.lang, "deleted").format(nexus_checkmark=NexusEmojis.CHECKMARK, id=self.message_id),
             view=None,
@@ -151,6 +150,7 @@ class MessageManageView(NexusView):
         self.add_btn.label = kind.text(lang, "btn_add")
         self.edit_btn.label = kind.text(lang, "btn_edit")
         self.delete_btn.label = kind.text(lang, "btn_delete")
+        self.style_btn.label = lang.get("greeting_style_btn", "🎨 Appearance")
         # Ohne Premium bleibt „Hinzufügen“ am Limit klickbar und zeigt den Premium-Hinweis
         self.add_btn.disabled = len(messages) >= limit and upgrade_max is None
         self.edit_btn.disabled = self.delete_btn.disabled = not messages
@@ -184,6 +184,10 @@ class MessageManageView(NexusView):
             return
         await self._pick(interaction, "delete")
 
+    @discord.ui.button(style=discord.ButtonStyle.secondary)
+    async def style_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await open_style_panel(interaction, self.kind.greeting_kind, self.lang)
+
     async def _pick(self, interaction: discord.Interaction, mode: str) -> None:
         view = MessageSelectView(self.kind, self.messages, self.lang, mode, self.guild_id, self.owner_id)
         await interaction.response.send_message(self.kind.text(self.lang, f"pick_{mode}"), view=view, ephemeral=True)
@@ -211,7 +215,7 @@ def build_panel_embed(kind: MessageKind, messages: list[dict], lang: dict, color
 async def open_panel(interaction: discord.Interaction, kind: MessageKind, lang: dict) -> None:
     """Panel als ephemere Antwort (Interaction muss schon deferred sein)."""
     guild_id = interaction.guild_id
-    messages = await kind.get(guild_id)
+    messages = await db_greetings.get_messages(guild_id, kind.greeting_kind)
     premium = await is_premium(guild_id)
     limit = await db_limits.get_limit(guild_id, kind.limit_key, premium)
     premium_limit = await db_limits.get_limit(guild_id, kind.limit_key, True)

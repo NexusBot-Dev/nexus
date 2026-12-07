@@ -56,17 +56,25 @@ async def get_guild(guild_id: int) -> dict | None:
             _settings_cache[guild_id] = copy.deepcopy(row)
             return row
 
-async def get_or_create_guild(guild_id: int) -> dict:
+async def get_or_create_guild(guild_id: int, locale: str | None = None) -> dict:
+    """Einstellungen laden, fehlende Zeile anlegen. locale gilt nur für eine neue Zeile (sonst DB-Standard)."""
     row = await get_guild(guild_id)
     if row is not None:
         return row
 
     async with db.pool.acquire() as conn:
         async with conn.cursor() as cur:
-            await cur.execute(
-                "INSERT INTO guild_settings (guild_id, modules) VALUES (%s, %s) ON DUPLICATE KEY UPDATE guild_id=guild_id",
-                (guild_id, json.dumps(DEFAULT_MODULES))
-            )
+            if locale is None:
+                await cur.execute(
+                    "INSERT INTO guild_settings (guild_id, modules) VALUES (%s, %s) ON DUPLICATE KEY UPDATE guild_id=guild_id",
+                    (guild_id, json.dumps(DEFAULT_MODULES))
+                )
+            else:
+                await cur.execute(
+                    "INSERT INTO guild_settings (guild_id, modules, locale) VALUES (%s, %s, %s) "
+                    "ON DUPLICATE KEY UPDATE guild_id=guild_id",
+                    (guild_id, json.dumps(DEFAULT_MODULES), locale)
+                )
     row = await get_guild(guild_id)
     if row is None:
         raise RuntimeError(f"Konnte Guild {guild_id} nach Erstellung nicht aus der DB laden.")
@@ -155,10 +163,41 @@ async def set_modules(guild_id: int, changes: dict[str, bool]):
     _settings_cache.pop(guild_id, None)
 
 async def set_locale(guild_id: int, locale: str):
+    """Sprache setzen; fehlt die Zeile des Servers, wird sie gleich mit dieser Sprache angelegt."""
+    await get_or_create_guild(guild_id, locale)
     await update_guild(guild_id, locale=locale)
 
-async def reset_guild(guild_id: int):
-    """Setzt alle Guild-Settings zurück — behält den Eintrag aber löscht alle Werte."""
+async def get_active_locales() -> dict[int, str]:
+    """Sprache aller Server, auf denen Nexus ist (left_at leer): guild_id → locale."""
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT guild_id, locale FROM guild_settings WHERE left_at IS NULL")
+            return {int(guild_id): locale for guild_id, locale in await cur.fetchall()}
+
+async def switch_locale(guild_id: int, old: str, new: str) -> bool:
+    """Sprache nur umstellen, wenn sie noch old ist (sonst hat sie inzwischen jemand geändert). True: umgestellt."""
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "UPDATE guild_settings SET locale = %s WHERE guild_id = %s AND locale = %s",
+                (new, guild_id, old),
+            )
+            changed = cur.rowcount == 1
+    _settings_cache.pop(guild_id, None)
+    return changed
+
+async def count_client_locale(guild_id: int, locale: str):
+    """Einen Nutzer mit dieser App-Sprache auf dem Server zählen (guild_client_locales)."""
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "INSERT INTO guild_client_locales (guild_id, locale, users) VALUES (%s, %s, 1) "
+                "ON DUPLICATE KEY UPDATE users = users + 1",
+                (guild_id, locale),
+            )
+
+async def reset_guild(guild_id: int, locale: str):
+    """Setzt alle Guild-Settings zurück — behält den Eintrag aber löscht alle Werte. locale: neue Sprache."""
     async with db.pool.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute(
@@ -168,12 +207,12 @@ async def reset_guild(guild_id: int):
                     welcome_channel_id  = NULL,
                     boost_channel_id    = NULL,
                     color               = NULL,
-                    locale              = 'de',
+                    locale              = %s,
                     modules             = %s,
                     setup_complete      = FALSE,
                     left_at             = NULL
                 WHERE guild_id = %s""",
-                (json.dumps(DEFAULT_MODULES), guild_id),
+                (locale, json.dumps(DEFAULT_MODULES), guild_id),
             )
     _settings_cache.pop(guild_id, None)
 
@@ -230,10 +269,10 @@ async def delete_guild_data(guild_ids: list[int]) -> bool:
 
     # Caches erst NACH erfolgreichem Commit säubern — sonst sähe eine sofort wieder eingeladene
     # Guild bis zu 15 Minuten lang noch ihre alten Einstellungen
-    from database import db_automod, db_honeypot, db_levels, db_ticket_settings
+    from database import db_automod, db_greetings, db_honeypot, db_levels, db_ticket_settings
     for g_id in guild_ids:
         _settings_cache.pop(g_id, None)
-        for module in (db_automod, db_honeypot, db_levels, db_ticket_settings):
+        for module in (db_automod, db_greetings, db_honeypot, db_levels, db_ticket_settings):
             module.forget_guild(g_id)
     log.info("DSGVO: Daten von %s Guild(s) gelöscht (%s Tabellen bereinigt): %s", len(guild_ids), len(tables), guild_ids)
     return True

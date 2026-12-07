@@ -7,7 +7,7 @@ from config import NEXUS_COLOR
 from database import db_settings
 from systems.premium import grant_early_bird_premium
 from systems import stream_alert_service
-from translations import TRANSLATIONS, LOCALE_MAP
+from translations import TRANSLATIONS, guild_locale
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ class GuildEvents(commands.Cog):
 
     @commands.Cog.listener()
     async def on_guild_join(self, guild: discord.Guild):
-        locale = LOCALE_MAP.get(str(guild.preferred_locale), "en")
+        locale = guild_locale(guild)
         lang_dict = TRANSLATIONS.get(locale, TRANSLATIONS["en"])
 
         try:
@@ -75,11 +75,11 @@ class GuildEvents(commands.Cog):
                 )
                 chosen_view_class = RestoreView
             else:
-                await db_settings.reset_guild(guild.id)
+                await db_settings.reset_guild(guild.id, locale)
                 grant_early_bird = True
         else:
             # Komplett neu
-            await db_settings.get_or_create_guild(guild.id)
+            await db_settings.get_or_create_guild(guild.id, locale)
             grant_early_bird = True
 
         if grant_early_bird:

@@ -10,7 +10,9 @@ Meldungen schreibt Nexus selbst ins Log (systems/automod_log.py), Discords eigen
 den aktuellen Stand.
 """
 
+import asyncio
 import logging
+import weakref
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -233,10 +235,12 @@ def _remember(guild: discord.Guild, rule: discord.AutoModRule, kind: str) -> Non
 
 async def create_rule(
     guild: discord.Guild, kind: str, lang: dict, *, reason: str, keywords: list[str] | None = None,
+    overview: RuleOverview | None = None,
 ) -> discord.AutoModRule:
+    """overview: schon geladene Übersicht — spart den erneuten Abruf der Regelliste bei Discord."""
     if kind in V2_KINDS:
         require_v2(guild.id)
-    if kind in SINGLE_PER_GUILD and (await get_overview(guild, lang)).foreign.get(kind):
+    if kind in SINGLE_PER_GUILD and (overview or await get_overview(guild, lang)).foreign.get(kind):
         raise ForeignRuleError(kind)
     rule = await guild.create_automod_rule(
         name=rule_name(kind, lang),
@@ -251,8 +255,7 @@ async def create_rule(
         # Ohne Eintrag hielte Nexus den Link-Filter für einen zweiten Wortfilter
         await db_automod.set_rule_kind(guild.id, rule.id, kind)
         from systems import automod_links   # spät: automod_links baut auf diesem Modul auf
-        await automod_links.sync(guild, lang)   # eigene Einladungen, Support-Server usw. sofort erlauben
-        rule = (await get_nexus_rules(guild, lang))[kind]
+        rule, _ = await automod_links.sync_rule(guild, rule, lang)   # eigene Einladungen, Support-Server usw. sofort erlauben
     return rule
 
 
@@ -273,17 +276,55 @@ async def adopt_rule(guild: discord.Guild, kind: str, lang: dict, *, reason: str
     return rule
 
 
-async def enable_rule(guild: discord.Guild, kind: str, lang: dict, *, reason: str) -> discord.AutoModRule:
+async def enable_rule(
+    guild: discord.Guild, kind: str, lang: dict, *, reason: str, overview: RuleOverview | None = None,
+) -> discord.AutoModRule:
     """Schaltet die Nexus-Regel ein oder legt sie an. ForeignRuleError, wenn der Platz fremd belegt ist.
-    Ausschalten geht immer (auch ohne Freigabe), einschalten neuer Regelarten nur mit require_v2."""
+    Ausschalten geht immer (auch ohne Freigabe), einschalten neuer Regelarten nur mit require_v2.
+    overview: schon geladene Übersicht — spart den erneuten Abruf der Regelliste bei Discord."""
     if kind in V2_KINDS:
         require_v2(guild.id)
-    rule = (await get_nexus_rules(guild, lang)).get(kind)
+    overview = overview or await get_overview(guild, lang)
+    rule = overview.nexus.get(kind)
     if rule is None:
-        return await create_rule(guild, kind, lang, reason=reason)
+        return await create_rule(guild, kind, lang, reason=reason, overview=overview)
     if not rule.enabled:
         rule = await rule.edit(enabled=True, reason=reason)
     return rule
+
+
+# Umschalten (/automod und Dashboard) nacheinander je Server: Zwei Klicks gleichzeitig sähen sonst denselben
+# alten Stand. Eine Sperre lebt nur, solange jemand sie hält oder auf sie wartet.
+_toggle_locks: "weakref.WeakValueDictionary[int, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+def _toggle_lock(guild_id: int) -> asyncio.Lock:
+    lock = _toggle_locks.get(guild_id)
+    if lock is None:
+        lock = _toggle_locks[guild_id] = asyncio.Lock()
+    return lock
+
+
+async def toggle_rule(
+    guild: discord.Guild, kind: str, lang: dict, *, reason_on: str, reason_off: str, enable: bool | None = None,
+) -> tuple[bool, RuleOverview]:
+    """Nexus-Regel ein- oder ausschalten — mit EINEM Abruf der Regelliste bei Discord.
+    enable: gewünschter Zustand (z. B. was die Übersicht beim Klick angeboten hat); None schaltet um.
+    Gibt den neuen Zustand und die Übersicht danach zurück, damit der Aufrufer nicht erneut abrufen muss.
+    Wirft wie enable_rule ForeignRuleError und SettingsError."""
+    async with _toggle_lock(guild.id):
+        overview = await get_overview(guild, lang)
+        rule = overview.nexus.get(kind)
+        currently = rule is not None and rule.enabled
+        if enable is None:
+            enable = not currently
+        if enable and not currently:
+            rule = await enable_rule(guild, kind, lang, reason=reason_on, overview=overview)
+        elif not enable and currently:
+            rule = await rule.edit(enabled=False, reason=reason_off)
+        if rule is None:   # aus und nie angelegt: nichts zu tun
+            return False, overview
+        return rule.enabled, RuleOverview(nexus={**overview.nexus, kind: rule}, foreign=overview.foreign)
 
 
 # ─── Modul aus/an ────────────────────────────────────────────────────────────

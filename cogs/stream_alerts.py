@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
-from database import db_settings, db_stream_alerts, db_limits
+from database import db_settings, db_stream_alerts, db_limits, db_youtube_uploads
 from systems.premium import is_premium
 from cogs.utils import get_lang, module_required
 from emojis import NexusEmojis
@@ -659,7 +659,20 @@ class AddAlertModal(NexusModal):
 
 # ─── Einzelner Streamer ──────────────────────────────────────────────────────
 
-def detail_embed(sub: dict, lang: dict, color: int) -> discord.Embed:
+_UPLOAD_SWITCHES = ("videos", "shorts", "ping")
+
+
+def _uploads_text(uploads: dict, lang: dict) -> str:
+    """Kurzfassung der Einstellungen für neue Videos, z. B. „✅ Videos · ⭕ Shorts · ✅ Ping“."""
+    names = {"videos": "Videos", "shorts": "Shorts", "ping": "Ping"}
+    text = " · ".join(f"{NexusEmojis.CHECKMARK if uploads[key] else NexusEmojis.OFF} {names[key]}"
+                      for key in _UPLOAD_SWITCHES)
+    if uploads["channel_id"]:
+        text += "\n" + lang.get("yt_uploads_channel", "Channel: {channel}").format(channel=f"<#{uploads['channel_id']}>")
+    return text
+
+
+def detail_embed(sub: dict, lang: dict, color: int, uploads: dict | None = None) -> discord.Embed:
     display = PLATFORM_DISPLAY[sub["platform"]]
     embed = discord.Embed(
         title=f"{display['emoji']} {sub['streamer_name']} ({display['label']})",
@@ -671,20 +684,24 @@ def detail_embed(sub: dict, lang: dict, color: int) -> discord.Embed:
         value=sub.get("message") or lang.get("alert_edit_no_message", "*None set*"),
         inline=False,
     )
+    if uploads is not None:   # nur YouTube
+        embed.add_field(name=lang.get("yt_uploads_field", "📺 New videos"), value=_uploads_text(uploads, lang), inline=False)
     embed.set_footer(text=NEXUS_FOOTER)
     return embed
 
 
 async def show_detail(origin: NexusView, interaction: discord.Interaction, sub: dict, *, content: str | None = None):
-    view = AlertDetailView(origin.bot, interaction.guild, origin.lang, sub)
-    embed = detail_embed(sub, origin.lang, await db_settings.get_color(interaction.guild_id))
+    uploads = await db_youtube_uploads.get_settings(sub["id"]) if sub["platform"] == "youtube" else None
+    view = AlertDetailView(origin.bot, interaction.guild, origin.lang, sub, uploads)
+    embed = detail_embed(sub, origin.lang, await db_settings.get_color(interaction.guild_id), uploads)
     await origin.show(interaction, view, embed=embed, content=content)
 
 
 class AlertDetailView(NexusView):
-    """Ein Streamer: Kanal direkt in der Auswahl ändern, Nachricht ändern, entfernen, zurück zur Übersicht."""
+    """Ein Streamer: Kanal direkt in der Auswahl ändern, Nachricht ändern, entfernen, zurück zur Übersicht.
+    Bei YouTube zusätzlich die Auswahl für neue Videos (Videos, Shorts, Ping)."""
 
-    def __init__(self, bot, guild: discord.Guild, lang: dict, sub: dict):
+    def __init__(self, bot, guild: discord.Guild, lang: dict, sub: dict, uploads: dict | None = None):
         super().__init__(lang, timeout=300)
         self.bot, self.guild, self.sub = bot, guild, sub
         self.select_channel.placeholder = lang.get("alert_edit_channel_placeholder", "Select new channel...")
@@ -694,6 +711,41 @@ class AlertDetailView(NexusView):
         self.edit_message.label = lang.get("alert_edit_btn_message", "✏️ Change Message")
         self.remove.label = lang.get("alerts_remove_button", "Remove")
         self.add_item(BackToAlertsButton(bot, lang, row=1))
+        if uploads is not None:
+            self.add_item(self._uploads_select(lang, uploads))
+
+    def _uploads_select(self, lang: dict, uploads: dict) -> discord.ui.Select:
+        """Mehrfachauswahl: Was ausgewählt ist, ist an. Nichts auswählen = alles aus."""
+        select = discord.ui.Select(
+            custom_id="nexus_sa_yt_uploads", row=2, min_values=0, max_values=len(_UPLOAD_SWITCHES),
+            placeholder=lang.get("yt_uploads_select_placeholder", "New videos: choose what gets announced")[:150],
+            options=[
+                discord.SelectOption(
+                    value=key, default=uploads[key], emoji=emoji,
+                    label=lang.get(f"yt_uploads_opt_{key}", fallback)[:100],
+                    description=lang.get(f"yt_uploads_opt_{key}_desc", "")[:100] or None,
+                )
+                for key, emoji, fallback in (
+                    ("videos", "📺", "Announce new videos"),
+                    ("shorts", "📱", "Announce Shorts too"),
+                    ("ping", "🔔", "Ping the YouTube role"),
+                )
+            ],
+        )
+        select.callback = self._uploads_chosen
+        return select
+
+    async def _uploads_chosen(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        chosen = set(interaction.data.get("values", []))
+        sub = await _current_sub(interaction.guild_id, self.sub["monitored_channel_id"])
+        if sub is None:
+            await _gone(self, interaction, self.bot)
+            return
+        await db_youtube_uploads.set_switches(sub["id"], **{key: key in chosen for key in _UPLOAD_SWITCHES})
+        await show_detail(self, interaction, sub, content=self.lang.get(
+            "yt_uploads_saved", "{nexus_checkmark} Settings for new videos saved.",
+        ).format(nexus_checkmark=NexusEmojis.CHECKMARK))
 
     @discord.ui.select(cls=discord.ui.ChannelSelect, channel_types=ALERT_CHANNEL_TYPES, row=0)
     async def select_channel(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
@@ -795,7 +847,7 @@ async def show_ping_roles(origin: NexusView, interaction: discord.Interaction, s
     premium = await is_premium(interaction.guild_id)
     roles = await db_stream_alerts.get_ping_roles(interaction.guild_id)
     description = lang.get(
-        "alerts_ping_desc", "This role is pinged when a streamer goes live or a new video is out.",
+        "alerts_ping_desc", "This role is pinged when a streamer goes live – for YouTube, optionally also for new videos.",
     ) + "\n\n" + _ping_roles_text(roles, lang)
     if not premium:
         description += "\n\n" + lang.get("alerts_ping_premium_hint", "With Premium: a separate role for each platform.")

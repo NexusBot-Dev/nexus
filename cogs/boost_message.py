@@ -1,7 +1,6 @@
 import discord
 from discord import app_commands
 from discord.ext import commands
-from database import db_boosts
 from cogs.utils import get_lang, module_required
 from systems.message_panel import COMMON_FALLBACKS, MessageKind, open_panel
 
@@ -10,10 +9,7 @@ BOOST = MessageKind(
     key="boost",
     limit_key="boost_messages",
     upsell="boost_limit",
-    get=db_boosts.get_boost_messages,
-    add=db_boosts.add_boost_message,
-    update=db_boosts.update_boost_message,
-    delete=db_boosts.delete_boost_message,
+    greeting_kind="boost",
     fallbacks={
         **COMMON_FALLBACKS,
         "modal_title": "Create boost message",

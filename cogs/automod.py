@@ -34,8 +34,9 @@ class _State:
     link_settings: dict | None      # nur mit Link-Filter
 
 
-async def _load_state(guild: discord.Guild, lang: dict) -> _State:
-    overview = await automod_rules.get_overview(guild, lang)
+async def _load_state(guild: discord.Guild, lang: dict, overview: automod_rules.RuleOverview | None = None) -> _State:
+    """overview: gerade geladene Regel-Übersicht (z. B. nach dem Umschalten) — spart einen Abruf bei Discord."""
+    overview = overview or await automod_rules.get_overview(guild, lang)
     v2 = automod_rules.v2_available(guild.id)
     honeypot_channel = await hp_system.get_channel(guild)   # von Hand gelöscht → inaktiv
     return _State(
@@ -208,25 +209,47 @@ class AutoModView(NexusView):
             label=lang.get("automod_open_dashboard", "Edit in dashboard"),
         ))
 
-    async def refresh(self, interaction: discord.Interaction) -> None:
+    async def refresh(self, interaction: discord.Interaction, overview: automod_rules.RuleOverview | None = None) -> None:
         """Zustand neu laden und Nachricht aktualisieren (Interaction ist schon beantwortet)."""
-        self.state = await _load_state(self.guild, self.lang)
+        self.state = await _load_state(self.guild, self.lang, overview)
         self._build()
         await interaction.edit_original_response(embed=_automod_embed(self.state, self.lang), view=self)
 
-    async def _rule_chosen(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True)
-        kind = interaction.data["values"][0]
+    async def _busy(self, interaction: discord.Interaction) -> None:
+        """Als Antwort auf den Klick sofort alle Bedienelemente ausgrauen, bis die Aktion fertig ist —
+        sonst schaltet ein zweiter Klick, während Discord noch antwortet, gleich wieder zurück.
+        refresh() baut sie danach wieder auf; bei Fehlern _restore()."""
+        for item in self.children:
+            if not (isinstance(item, discord.ui.Button) and item.url):
+                item.disabled = True
+        await interaction.response.edit_message(view=self)
+
+    async def _restore(self, interaction: discord.Interaction) -> None:
+        """Aktion nicht ausgeführt: Bedienelemente mit dem bisherigen Stand wieder freigeben."""
+        self._build()
         try:
-            rule = (await automod_rules.get_nexus_rules(self.guild, self.lang)).get(kind)
-            if rule and rule.enabled:
-                await rule.edit(enabled=False, reason=self.lang.get("automod_rule_disabled", "Nexus AutoMod — disabled"))
-                log.info("AutoMod Regel '%s' für %s deaktiviert.", kind, self.guild.name)
-            else:
-                await automod_rules.enable_rule(
-                    self.guild, kind, self.lang, reason=self.lang.get("automod_rule_enabled", "Nexus AutoMod — enabled"),
-                )
-                log.info("AutoMod Regel '%s' für %s aktiviert.", kind, self.guild.name)
+            await interaction.edit_original_response(view=self)
+        except discord.HTTPException:
+            log.warning("AutoMod-Übersicht auf %s nicht wieder freigegeben.", self.guild.id, exc_info=True)
+
+    async def _rule_chosen(self, interaction: discord.Interaction) -> None:
+        await self._busy(interaction)
+        try:
+            await self._switch_rule(interaction, interaction.data["values"][0])
+        except Exception:
+            await self._restore(interaction)
+            raise
+
+    async def _switch_rule(self, interaction: discord.Interaction, kind: str) -> None:
+        # Gemeint ist, was die Auswahl angeboten hat („auswählen zum Einschalten“). Hat ein anderer Admin die
+        # Regel inzwischen schon so geschaltet, bleibt sie, wie sie ist, statt wieder zurückzuspringen.
+        shown = self.state.rules.get(kind)
+        try:
+            enabled, overview = await automod_rules.toggle_rule(
+                self.guild, kind, self.lang, enable=not (shown is not None and shown.enabled),
+                reason_on=self.lang.get("automod_rule_enabled", "Nexus AutoMod — enabled"),
+                reason_off=self.lang.get("automod_rule_disabled", "Nexus AutoMod — disabled"),
+            )
         except automod_rules.ForeignRuleError:
             message = self.lang.get("automod_rule_exists", "An external AutoMod rule already exists for this type.")
         except automod_rules.SettingsError as e:
@@ -234,15 +257,25 @@ class AutoModView(NexusView):
         except discord.Forbidden:
             message = self.lang.get("automod_no_permission", "I don't have permission to manage AutoMod.")
         else:
-            await self.refresh(interaction)
+            log.info("AutoMod Regel '%s' für %s %s.", kind, self.guild.name, "aktiviert" if enabled else "deaktiviert")
+            await self.refresh(interaction, overview)
             return
+        await self._restore(interaction)
         await interaction.followup.send(error_msg(message), ephemeral=True)
 
     async def _toggle_shield(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True)
+        await self._busy(interaction)
+        try:
+            await self._set_shield(interaction)
+        except Exception:
+            await self._restore(interaction)
+            raise
+
+    async def _set_shield(self, interaction: discord.Interaction) -> None:
         current = bool(await db_automod.get_antinuke(self.guild.id))   # kann sich im Dashboard geändert haben
         # Ausschalten nur durch den Besitzer: sonst hebelt ein gekaperter Admin das Shield vor dem Angriff aus
         if current and not shield_whitelist.is_owner(self.guild, interaction.user):
+            await self._restore(interaction)
             await interaction.followup.send(
                 error_msg(self.lang.get("shield_owner_only", "Only the server owner can turn off the Anti-Nuke Shield.")),
                 ephemeral=True,

@@ -12,6 +12,7 @@ import discord
 
 from cogs.utils import get_lang
 from database import db_live_streams, db_stream_alerts
+from systems import background
 from systems.alert_dispatch import ALERT_CONCURRENCY
 from systems.live_embed import build_live_embed
 
@@ -31,8 +32,8 @@ async def metadata_changed(bot, platform: str, monitored_channel_id: int, stream
         return False
     pending = _pending.get(monitored_channel_id)
     if pending is None or pending.done():
-        _pending[monitored_channel_id] = asyncio.create_task(
-            _update_later(bot, platform, monitored_channel_id, streamer_name))
+        _pending[monitored_channel_id] = background.spawn(
+            _update_later(bot, platform, monitored_channel_id, streamer_name), name="live-update")
     return True
 
 

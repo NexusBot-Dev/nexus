@@ -60,6 +60,8 @@ COMMANDS: dict[str, str] = {
     # ─── Admin Commands ──────────────────────────────────────────────
     "cmd_module_desc":          "Ativar ou desativar módulos",
     "cmd_settings_desc":        "Ajustar as configurações do servidor",
+    "cmd_language_desc":        "Alterar o idioma do Nexus neste servidor",
+    "cmd_language_param_desc":  "Novo idioma",
 
     # ─── Embed Commands ──────────────────────────────────────────────
     "cmd_embed":        "Cria, envia, agenda e gerencia embeds",
@@ -68,14 +70,17 @@ COMMANDS: dict[str, str] = {
     # ─── Level Commands ──────────────────────────────────────────────
     "cmd_leaderboard_desc":     "Exibe o Top 10 membros",
     "cmd_set_level_desc":       "Define o nível de um usuário",
-    "cmd_add_xp_desc":          "Adiciona EXP a um usuário",
-    "cmd_remove_xp_desc":       "Remove EXP de um usuário",
-    "cmd_wipe_xp_desc":         "Redefine o EXP e nível de um usuário",
+    "cmd_xp_desc":              "Altere o EXP dos usuários: adicionar, remover, definir, redefinir",
+    "cmd_xp_add_desc":          "Adiciona EXP a um usuário",
+    "cmd_xp_remove_desc":       "Remove EXP de um usuário",
+    "cmd_xp_set_desc":          "Define o EXP de um usuário para um valor exato",
+    "cmd_xp_wipe_desc":         "Redefine o EXP e nível de um usuário",
     "cmd_silent_desc":          "Se ativado, a resposta só será visível para você",
     "cmd_member_desc":          "Selecione um membro para ver o ranque",
     "cmd_level_desc":           "O nível a ser definido",
     "cmd_amount_desc":          "A quantidade de EXP a adicionar",
     "cmd_remove_amount_desc":   "A quantidade de EXP a remover",
+    "cmd_set_amount_desc":      "O novo valor de EXP",
     "cmd_level_roles_desc":     "Gerenciar cargos por nível",
     "cmd_levelup_channel_desc": "Define o canal para as mensagens de subida de nível",
     "cmd_xp_channels_desc": "Escolher canais e cargos que não ganham XP",

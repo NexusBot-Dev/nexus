@@ -3,7 +3,9 @@ import logging
 import time
 import discord
 from discord.ext import commands
-from database import db_settings, db_boosts, db_limits
+from database import db_settings, db_limits, db_greetings
+from emojis import NexusEmojis
+from systems import greeting
 from systems.premium import is_premium
 from cogs.utils import get_lang
 
@@ -70,26 +72,24 @@ class Boosts(commands.Cog):
         except Exception:
             log.exception("Fehler bei der Boost-Systemnachricht auf %s", message.guild.id)
 
+    async def _boost_channel(self, guild: discord.Guild) -> discord.abc.Messageable | None:
+        """Boost-Channel, sonst Willkommens-Channel — None, wenn das Modul aus ist oder kein Channel passt."""
+        settings = await db_settings.get_guild(guild.id)
+        if settings is None or not await db_settings.is_module_enabled(guild.id, "boosts"):
+            return None
+        channel_id = settings.get("boost_channel_id") or settings.get("welcome_channel_id")
+        return guild.get_channel(channel_id) if channel_id else None
+
     async def _handle_boost(self, member: discord.Member):
         try:
-            settings = await db_settings.get_guild(member.guild.id)
-            if settings is None:
-                return
-            if not await db_settings.is_module_enabled(member.guild.id, "boosts"):
-                return
-
-            channel_id = settings.get("boost_channel_id") or settings.get("welcome_channel_id")
-            if not channel_id:
-                return
-
-            channel = member.guild.get_channel(channel_id)
+            channel = await self._boost_channel(member.guild)
             if channel is None:
                 return
 
             lang  = await get_lang(member.guild.id)
-            color = await db_settings.get_color(member.guild.id)
+            style = await db_greetings.get_style(member.guild.id, "boost")
 
-            custom_messages = await db_boosts.get_boost_messages(member.guild.id)
+            custom_messages = await db_greetings.get_messages(member.guild.id, "boost")
             limit = await db_limits.get_limit(member.guild.id, "boost_messages", await is_premium(member.guild.id))
             active_messages = custom_messages[:limit]
             if active_messages:
@@ -100,25 +100,58 @@ class Boosts(commands.Cog):
                     "boost_description", "{user} boosted the server! 🎉\nWe now have **{count}** boost(s)!"
                 ).format(user=member.mention, count=member.guild.premium_subscription_count)
 
-            embed = discord.Embed(
-                title=lang.get("boost_title", "🚀 New Server Boost!"),
-                description=description,
-                color=color,
+            # Wie bisher: Steht die Erwähnung im Text, wird das Mitglied gepingt (im Embed allein pingt sie nicht)
+            message = await greeting.build(
+                member.guild.id, style,
+                title=style["title"] or lang.get("boost_title", "{boost} New Server Boost!").format(boost=NexusEmojis.Modules.BOOST),
+                embed_text=description,
+                plain_text=description,
+                text_title=style["title"],
+                thumbnail=member.display_avatar.url,
+                footer=member.guild.name,
+                ping=member if member.mention in description else None,
             )
-            embed.set_thumbnail(url=member.display_avatar.url)
-            embed.set_footer(text=member.guild.name)
-
-            content = member.mention if str(member.id) in description else None
-            await channel.send(
-                content=content,
-                embed=embed,
-                allowed_mentions=discord.AllowedMentions(users=[member]) if content else None,
-            )
+            await channel.send(**message)
 
             log.info("%s hat %s geboostet.", member, member.guild.name)
 
         except Exception:
             log.exception("Fehler in _handle_boost für %s auf %s", member, member.guild.name)
+
+    @commands.Cog.listener()
+    async def on_guild_update(self, before: discord.Guild, after: discord.Guild):
+        """Neue Boost-Stufe erreicht (nur beim Aufstieg) → eigene Meldung, wenn eingeschaltet."""
+        if after.premium_tier <= before.premium_tier:
+            return
+        try:
+            style = await db_greetings.get_style(after.id, "boost")
+            if not style["tier_message"]:
+                return
+            channel = await self._boost_channel(after)
+            if channel is None:
+                return
+            lang = await get_lang(after.id)
+            tier = after.premium_tier
+            title = lang.get("boost_tier_title", "🎉 Level {tier} unlocked!").format(tier=tier)
+            description = lang.get(
+                "boost_tier_description", "Thanks to **{count}** boosts, {server} is now level {tier}. New perks:\n{perks}",
+            ).format(
+                count=after.premium_subscription_count, server=after.name, tier=tier,
+                perks=lang.get(f"boost_tier_perks_{tier}", ""),
+            )
+            message = await greeting.build(
+                after.id, style,
+                title=title,
+                embed_text=description,
+                plain_text=description,
+                text_title=title,
+                thumbnail=after.icon.url if after.icon else None,
+                footer=after.name,
+            )
+            await channel.send(**message)
+            log.info("%s hat Boost-Stufe %s erreicht.", after.name, tier)
+        except Exception:
+            log.exception("Fehler bei der Meldung zur Boost-Stufe auf %s", after.id)
 
 async def setup(bot):
     await bot.add_cog(Boosts(bot))

@@ -60,6 +60,8 @@ COMMANDS: dict[str, str] = {
     # ─── Admin Commands ──────────────────────────────────────────────
     "cmd_module_desc":          "Enable or disable modules",
     "cmd_settings_desc":        "Adjust server settings",
+    "cmd_language_desc":        "Change the language of Nexus on this server",
+    "cmd_language_param_desc":  "New language",
 
     # ─── Embed Commands ──────────────────────────────────────────────
     "cmd_embed":        "Create, post, schedule and manage embeds",
@@ -68,14 +70,17 @@ COMMANDS: dict[str, str] = {
     # ─── Level Commands ──────────────────────────────────────────────
     "cmd_leaderboard_desc":     "Displays the top 10 members",
     "cmd_set_level_desc":       "Sets the level of a user",
-    "cmd_add_xp_desc":          "Adds XP to a user",
-    "cmd_remove_xp_desc":       "Removes XP from a user",
-    "cmd_wipe_xp_desc":         "Resets a user's XP and level",
+    "cmd_xp_desc":              "Change users' XP: add, remove, set, reset",
+    "cmd_xp_add_desc":          "Adds XP to a user",
+    "cmd_xp_remove_desc":       "Removes XP from a user",
+    "cmd_xp_set_desc":          "Sets a user's XP to a fixed value",
+    "cmd_xp_wipe_desc":         "Resets a user's XP and level",
     "cmd_silent_desc":          "If enabled, the response will only be visible to you",
     "cmd_member_desc":          "Select a member to view their rank",
     "cmd_level_desc":           "The level to set",
     "cmd_amount_desc":          "The amount of XP to add",
     "cmd_remove_amount_desc":   "The amount of XP to remove",
+    "cmd_set_amount_desc":      "The new XP value",
     "cmd_level_roles_desc":     "Manage level roles",
     "cmd_levelup_channel_desc": "Set the channel for level-up messages",
     "cmd_xp_channels_desc":     "Choose channels and roles that earn no XP",

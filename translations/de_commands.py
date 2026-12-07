@@ -60,6 +60,8 @@ COMMANDS: dict[str, str] = {
     # ─── Admin Commands ──────────────────────────────────────────────
     "cmd_module_desc":          "Module aktivieren oder deaktivieren",
     "cmd_settings_desc":        "Server-Einstellungen anpassen",
+    "cmd_language_desc":        "Sprache von Nexus auf diesem Server ändern",
+    "cmd_language_param_desc":  "Neue Sprache",
 
     # ─── Embed Commands ──────────────────────────────────────────────
     "cmd_embed":        "Embeds erstellen, posten, planen und verwalten",
@@ -68,14 +70,17 @@ COMMANDS: dict[str, str] = {
     # ─── Level Commands ──────────────────────────────────────────────
     "cmd_leaderboard_desc":     "Zeigt die Top 10 Member",
     "cmd_set_level_desc":       "Setzt das Level eines Users",
-    "cmd_add_xp_desc":          "Fügt einem User EXP hinzu",
-    "cmd_remove_xp_desc":       "Entfernt EXP von einem User",
-    "cmd_wipe_xp_desc":         "Setzt EXP und Level eines Users zurück",
+    "cmd_xp_desc":              "EXP von Usern ändern: hinzufügen, entfernen, setzen, zurücksetzen",
+    "cmd_xp_add_desc":          "Fügt einem User EXP hinzu",
+    "cmd_xp_remove_desc":       "Entfernt EXP von einem User",
+    "cmd_xp_set_desc":          "Setzt die EXP eines Users auf einen festen Wert",
+    "cmd_xp_wipe_desc":         "Setzt EXP und Level eines Users zurück",
     "cmd_silent_desc":          "Wenn aktiviert, wird die Antwort nur für dich sichtbar sein",
     "cmd_member_desc":          "Wähle ein Mitglied aus, um dessen Rang zu sehen",
     "cmd_level_desc":           "Das Level, das gesetzt werden soll",
     "cmd_amount_desc":          "Die Menge an EXP, die hinzugefügt werden soll",
     "cmd_remove_amount_desc":   "Die Menge an EXP, die entfernt werden soll",
+    "cmd_set_amount_desc":      "Der neue EXP-Wert",
     "cmd_level_roles_desc":     "Level-Rollen verwalten",
     "cmd_levelup_channel_desc": "Channel für Level-Up-Nachrichten festlegen",
     "cmd_xp_channels_desc":     "Channels und Rollen festlegen, die keine XP bekommen",

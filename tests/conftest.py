@@ -88,7 +88,7 @@ FEATURE_LIMITS = {
     "boost_messages": (1, 5), "saved_embeds": (5, 100), "stream_alerts_kick": (1, 5),
     "stream_alerts_twitch": (1, 5), "stream_alerts_youtube": (1, 3), "stream_schedule_days": (7, 7),
     "stream_schedule_streamers": (1, 5), "ticket_categories": (2, 10), "welcome_messages": (1, 5),
-    "automod_escalation_steps": (1, 5), "auto_roles": (2, 5),
+    "automod_escalation_steps": (1, 5), "auto_roles": (2, 5), "ticket_forms": (1, 10),
 }
 
 # ── Eine Event-Loop für alles ─────────────────────────────────────────────────────────────────────
@@ -162,6 +162,8 @@ def _clear_caches():
     db_limits._limits_cache.clear()
     db_limits._cache_loaded_at = 0
     dashboard_auth._request_log.clear()   # Rate-Limit: sonst bremst es nach 60 Requests die Tests aus
+    if "cogs.tickets" in sys.modules:   # Pause nach dem Öffnen eines Tickets
+        sys.modules["cogs.tickets"]._last_ticket_opened.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -283,6 +285,12 @@ class FakePlatforms:
                 monkeypatch.setattr(handler, "delete_subscriptions", self._deleter(platform))
             if handler.create_update_subscription:
                 monkeypatch.setattr(handler, "create_update_subscription", self._update_creator(platform))
+        # YouTube: Beim Anlegen merkt sich Nexus die vorhandenen Videos — ohne API hier nur aufzeichnen
+        from systems import youtube_uploads
+
+        async def remember_existing(channel):
+            self.calls.append(("remember", "youtube", channel["id"]))
+        monkeypatch.setattr(youtube_uploads, "remember_existing", remember_existing)
 
     def add(self, platform: str, login: str, external_id: str, display_name: str | None = None):
         self.streamers[platform][login] = (external_id, display_name or login)

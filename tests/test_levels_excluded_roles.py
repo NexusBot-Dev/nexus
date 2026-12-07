@@ -1,4 +1,4 @@
-"""Rollen ohne XP: Wer eine ausgeschlossene Rolle hat, bekommt weder Chat- noch Voice-XP noch Punkte.
+"""Rollen ohne XP: Wer eine ausgeschlossene Rolle hat, bekommt weder Chat- noch Voice-XP.
 XP, die ein Admin von Hand vergibt, und bestehende Level bleiben unberührt."""
 import pytest
 
@@ -10,9 +10,9 @@ from tests.fakes import FakeInteraction, FakeMessage
 
 @pytest.fixture
 def lvl(guild, bot):
-    """Server mit Level-Modul, Shop (Punkte) und Voice-XP an; eine Rolle "Team" ist ausgeschlossen."""
+    """Server mit Level-Modul und Voice-XP an; eine Rolle "Team" ist ausgeschlossen."""
     run(db_settings.set_module(guild.id, "levels", True))
-    run(db_levels.update_levels_settings(guild.id, shop_enabled=True, voice_xp_enabled=True))
+    run(db_levels.update_levels_settings(guild.id, voice_xp_enabled=True))
     guild.team = guild.add_role("Team", 3)
     guild.chat = guild.add_text_channel("chat")
     guild.zocken = guild.add_voice_channel("Zocken")
@@ -26,21 +26,14 @@ async def xp_of(guild, member) -> int | None:
     return row["xp"] if row else None
 
 
-async def points_of(guild, member) -> int:
-    row = await query_one("SELECT balance FROM activity_points WHERE guild_id = %s AND user_id = %s", guild.id, member.id)
-    return row["balance"] if row else 0
-
-
-async def test_chat_keine_xp_und_keine_punkte_mit_ausgeschlossener_rolle(lvl):
+async def test_chat_keine_xp_mit_ausgeschlossener_rolle(lvl):
     teamler = lvl.add_member("Teamler", lvl.team)
     normal = lvl.add_member("Normal")
     await lvl.cog.on_message(FakeMessage(lvl.chat, teamler, content="hi"))
     await lvl.cog.on_message(FakeMessage(lvl.chat, normal, content="hi"))
 
     assert await xp_of(lvl, teamler) is None
-    assert await points_of(lvl, teamler) == 0
     assert 15 <= await xp_of(lvl, normal) <= 25
-    assert await points_of(lvl, normal) > 0
 
 
 async def test_voice_ausgeschlossene_zaehlen_mit_bekommen_aber_nichts(lvl):

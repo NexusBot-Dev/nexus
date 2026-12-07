@@ -17,27 +17,24 @@ def forget_guild(guild_id: int) -> None:
     _excluded_roles_cache.pop(guild_id, None)
 
 UPDATABLE_LEVELS_COLUMNS = frozenset({
-    "xp_min", "xp_max", "currency_name", "points_min", "points_max",
-    "cooldown", "shop_enabled", "levelup_channel_id",
+    "xp_min", "xp_max", "cooldown", "levelup_channel_id",
     "voice_xp_enabled", "voice_xp_min", "voice_xp_max",
 })
 
 async def get_or_create_user(guild_id: int, user_id: int) -> dict:
+    """Zeile des Mitglieds, bei Bedarf angelegt — in einer Anweisung statt SELECT-dann-INSERT: Zwei gleichzeitige
+    Erstzugriffe legten sonst beide an, und der zweite scheiterte am doppelten Schlüssel."""
     async with db.pool.acquire() as conn:
         async with conn.cursor(aiomysql.DictCursor) as cur:
+            await cur.execute(
+                "INSERT INTO levels (guild_id, user_id) VALUES (%s, %s) ON DUPLICATE KEY UPDATE user_id = user_id",
+                (guild_id, user_id),
+            )
             await cur.execute(
                 "SELECT * FROM levels WHERE guild_id = %s AND user_id = %s",
                 (guild_id, user_id),
             )
-            row = await cur.fetchone()
-            if row is None:
-                await cur.execute(
-                    "INSERT INTO levels (guild_id, user_id) VALUES (%s, %s)",
-                    (guild_id, user_id),
-                )
-
-                return {"guild_id": guild_id, "user_id": user_id, "xp": 0, "level": 1, "last_xp": None}
-            return row
+            return await cur.fetchone()
 
 async def _change_xp(guild_id: int, user_id: int, compute, *, touch_last_xp: bool = False) -> dict:
     """Ändert die XP eines Mitglieds ohne verlorene Updates: Die Zeile wird gesperrt (SELECT … FOR UPDATE),
@@ -92,11 +89,15 @@ async def set_level(guild_id: int, user_id: int, level: int) -> dict:
     return {"xp": xp, "level": level}
 
 async def add_xp_mod(guild_id: int, user_id: int, amount: int) -> dict:
-    """XP per Mod-Befehl ändern (/add_xp, /remove_xp) — nie unter 0."""
+    """XP per Mod-Befehl ändern (/xp add, /xp remove) — nie unter 0."""
     return await _change_xp(guild_id, user_id, lambda xp: max(0, xp + amount))
 
 async def remove_xp_mod(guild_id: int, user_id: int, amount: int) -> dict:
     return await add_xp_mod(guild_id, user_id, -amount)
+
+async def set_xp_mod(guild_id: int, user_id: int, xp: int) -> dict:
+    """XP per Mod-Befehl auf einen festen Wert setzen (/xp set), das Level folgt daraus."""
+    return await _change_xp(guild_id, user_id, lambda _: max(0, xp))
 
 async def wipe_xp(guild_id: int, user_id: int) -> dict:
     async with db.pool.acquire() as conn:
@@ -117,6 +118,13 @@ async def wipe_xp(guild_id: int, user_id: int) -> dict:
             )
 
             return {"old_level": old_level, "new_level": new_level, "xp": new_xp}
+
+async def delete_user(guild_id: int, user_id: int) -> bool:
+    """Löscht die Level-Zeile des Users (Verlassen, /delete_my_data). Schreibt er wieder, entsteht sie neu."""
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("DELETE FROM levels WHERE guild_id = %s AND user_id = %s", (guild_id, user_id))
+            return cur.rowcount > 0
 
 async def get_leaderboard(guild_id: int, limit: int = 10) -> list[dict]:
     async with db.pool.acquire() as conn:
@@ -194,7 +202,7 @@ async def get_levels_settings(guild_id: int) -> dict:
     async with db.pool.acquire() as conn:
         async with conn.cursor(aiomysql.DictCursor) as cur:
             await cur.execute(
-                """SELECT xp_min, xp_max, currency_name, points_min, points_max, cooldown, shop_enabled, levelup_channel_id, mee6_imported_at,
+                """SELECT xp_min, xp_max, cooldown, levelup_channel_id, mee6_imported_at,
                           voice_xp_enabled, voice_xp_min, voice_xp_max
                    FROM levels_settings WHERE guild_id = %s""",
                 (guild_id,),
@@ -208,7 +216,7 @@ async def get_levels_settings(guild_id: int) -> dict:
                     (guild_id,),
                 )
                 await cur.execute(
-                    """SELECT xp_min, xp_max, currency_name, points_min, points_max, cooldown, shop_enabled, levelup_channel_id, mee6_imported_at,
+                    """SELECT xp_min, xp_max, cooldown, levelup_channel_id, mee6_imported_at,
                           voice_xp_enabled, voice_xp_min, voice_xp_max
                        FROM levels_settings WHERE guild_id = %s""",
                     (guild_id,),
@@ -356,3 +364,10 @@ async def import_xp(guild_id: int, entries: list[tuple[int, int]]) -> int | None
             raise
     _levels_settings_cache.pop(guild_id, None)
     return len(entries)
+
+async def stored_user_ids(guild_id: int) -> set[int]:
+    """User mit einer Level-Zeile auf dem Server — auch genullte (/xp wipe) zählen, es sind gespeicherte Daten."""
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT user_id FROM levels WHERE guild_id = %s", (guild_id,))
+            return {row[0] for row in await cur.fetchall()}
