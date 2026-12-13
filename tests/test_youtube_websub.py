@@ -12,7 +12,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-import config
 from database import db_stream_alerts, db_youtube_uploads
 from integrations.webhook import WebhookServer
 from systems import stream_alert_service, youtube_api, youtube_uploads, youtube_websub
@@ -28,10 +27,11 @@ TOPIC = f"https://www.youtube.com/xml/feeds/videos.xml?channel_id={CHANNEL}"
 
 
 @pytest.fixture(autouse=True)
-def push_state(monkeypatch):
+def push_state(monkeypatch, override_settings):
     """Geheimnis gesetzt (Push an), Zustand im Speicher je Test leer."""
-    monkeypatch.setattr(config, "YOUTUBE_WEBHOOK_SECRET", SECRET)
+    override_settings(youtube_webhook_secret=SECRET)
     monkeypatch.setattr(youtube_websub, "_last_request", {})
+    monkeypatch.setattr(youtube_websub, "_pending", {})
     monkeypatch.setattr(youtube_uploads, "_pending", set())
     monkeypatch.setattr(youtube_uploads, "_channel_locks", {})
 
@@ -146,8 +146,8 @@ def test_signatur():
     assert not youtube_websub.signature_valid(body, "sha256=" + hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest())
 
 
-def test_ohne_geheimnis_ist_keine_signatur_gueltig(monkeypatch):
-    monkeypatch.setattr(config, "YOUTUBE_WEBHOOK_SECRET", "")
+def test_ohne_geheimnis_ist_keine_signatur_gueltig(override_settings):
+    override_settings(youtube_webhook_secret="")
     body = atom((CHANNEL, "v1"))
     assert not youtube_websub.signature_valid(body, "sha1=" + hmac.new(b"", body, hashlib.sha1).hexdigest())
 
@@ -172,6 +172,15 @@ def test_ablauf_aus_der_bestaetigung():
     assert youtube_websub.lease_expires(None, now) is None
     assert youtube_websub.lease_expires("-5", now) is None
     assert youtube_websub.lease_expires("bald", now) is None
+    assert youtube_websub.lease_expires("٣٦٠٠", now) is None   # nur ASCII-Ziffern
+
+
+def test_ablauf_hoechstens_die_angefragte_laufzeit():
+    """Der Hub darf kürzen, nicht verlängern — auch riesige Werte enden bei LEASE_SECONDS (statt OverflowError)."""
+    now = datetime(2026, 12, 4, 10, 0, tzinfo=UTC)
+    longest = datetime(2026, 12, 4, 10, 0) + timedelta(seconds=youtube_websub.LEASE_SECONDS)
+    assert youtube_websub.lease_expires(str(youtube_websub.LEASE_SECONDS + 1), now) == longest
+    assert youtube_websub.lease_expires("9" * 30, now) == longest
 
 
 # ── Bestätigung (GET) ───────────────────────────────────────────────────────────────────────────
@@ -183,8 +192,14 @@ def verify(mode="subscribe", topic=TOPIC, challenge="abc123", lease="432000"):
     return params
 
 
-async def test_abo_fuer_ueberwachten_kanal_wird_bestaetigt(client, guild, yt):
+async def asked(mode="subscribe", channel=CHANNEL):
+    """Nexus stellt die Anfrage selbst beim (nachgebauten) Hub — erst danach passt eine Bestätigung."""
+    assert await youtube_websub.request(mode, channel)
+
+
+async def test_abo_fuer_ueberwachten_kanal_wird_bestaetigt(client, guild, yt, hub):
     monitored, _ = await channel_with_sub(guild)
+    await asked()
     before = datetime.now(UTC).replace(tzinfo=None)
     response = await client.get("/webhooks/youtube", params=verify())
     assert response.status == 200
@@ -194,8 +209,9 @@ async def test_abo_fuer_ueberwachten_kanal_wird_bestaetigt(client, guild, yt):
     assert before + timedelta(days=5) - timedelta(seconds=5) <= expires <= before + timedelta(days=5, seconds=5)
 
 
-async def test_abo_ohne_laufzeit_wird_bestaetigt_ohne_ablauf(client, guild, yt):
+async def test_abo_ohne_laufzeit_wird_bestaetigt_ohne_ablauf(client, guild, yt, hub):
     monitored, _ = await channel_with_sub(guild)
+    await asked()
     response = await client.get("/webhooks/youtube", params=verify(lease=None))
     assert (response.status, await response.text()) == (200, "abc123")
     assert (await query_one("SELECT youtube_websub_expires_at AS e FROM monitored_channels WHERE id = %s",
@@ -209,24 +225,73 @@ async def test_abo_ohne_laufzeit_wird_bestaetigt_ohne_ablauf(client, guild, yt):
     verify(mode="irgendwas"),
     {},
 ])
-async def test_abo_wird_sonst_nicht_bestaetigt(client, guild, yt, params):
+async def test_abo_wird_sonst_nicht_bestaetigt(client, guild, yt, hub, params):
     await channel_with_sub(guild)
+    await asked()
     response = await client.get("/webhooks/youtube", params=params)
     assert response.status == 404
     assert await query("SELECT 1 FROM monitored_channels WHERE youtube_websub_expires_at IS NOT NULL") == []
 
 
-async def test_kuendigung_nur_fuer_nicht_mehr_ueberwachte_kanaele(client, guild, yt):
+async def test_kuendigung_nur_fuer_nicht_mehr_ueberwachte_kanaele(client, guild, yt, hub):
     await channel_with_sub(guild)
+    await asked("unsubscribe")
     response = await client.get("/webhooks/youtube", params=verify(mode="unsubscribe"))
     assert response.status == 404   # sonst könnte ein Fremder unser Abo kündigen lassen
 
+    await asked("unsubscribe", "UCweg")
     response = await client.get("/webhooks/youtube", params=verify(
         mode="unsubscribe", topic="https://www.youtube.com/xml/feeds/videos.xml?channel_id=UCweg"))
     assert (response.status, await response.text()) == (200, "abc123")
 
 
-async def test_abgelehntes_abo_wird_geloggt(client, guild, caplog):
+async def test_ohne_eigene_anfrage_wird_nichts_bestaetigt(client, guild, yt):
+    """Den GET kann jeder schicken: ohne Anfrage von Nexus weder eine Laufzeit eintragen (dann würde das Abo nie
+    erneuert) noch kündigen — und die Antwort verrät nicht, ob der Kanal überwacht wird."""
+    await channel_with_sub(guild)
+    ten_years = str(10 * 365 * 24 * 3600)
+    response = await client.get("/webhooks/youtube", params=verify(lease=ten_years))
+    assert response.status == 404
+    response = await client.get("/webhooks/youtube", params=verify(
+        mode="unsubscribe", topic="https://www.youtube.com/xml/feeds/videos.xml?channel_id=UCweg"))
+    assert response.status == 404
+    assert await query("SELECT 1 FROM monitored_channels WHERE youtube_websub_expires_at IS NOT NULL") == []
+
+
+async def test_jede_anfrage_wird_nur_einmal_bestaetigt(client, guild, yt, hub):
+    await channel_with_sub(guild)
+    await asked()
+    assert (await client.get("/webhooks/youtube", params=verify())).status == 200
+    assert (await client.get("/webhooks/youtube", params=verify())).status == 404
+
+
+async def test_alte_anfrage_wird_nicht_mehr_bestaetigt(client, guild, yt, hub):
+    await channel_with_sub(guild)
+    await asked()
+    youtube_websub._pending[("subscribe", CHANNEL)] -= youtube_websub.PENDING_SECONDS + 1
+    assert (await client.get("/webhooks/youtube", params=verify())).status == 404
+
+
+async def test_vom_hub_abgelehnte_anfrage_wird_nicht_bestaetigt(client, guild, yt, hub):
+    await channel_with_sub(guild)
+    hub.status = 400
+    assert not await youtube_websub.request("subscribe", CHANNEL)
+    assert (await client.get("/webhooks/youtube", params=verify())).status == 404
+
+
+async def test_zu_lange_laufzeit_wird_gekuerzt(client, guild, yt, hub):
+    monitored, _ = await channel_with_sub(guild)
+    await asked()
+    before = datetime.now(UTC).replace(tzinfo=None)
+    response = await client.get("/webhooks/youtube", params=verify(lease="9" * 30))
+    assert response.status == 200
+    expires = (await query_one("SELECT youtube_websub_expires_at AS e FROM monitored_channels WHERE id = %s",
+                               monitored["id"]))["e"]
+    assert expires <= before + timedelta(seconds=youtube_websub.LEASE_SECONDS + 5)
+
+
+async def test_abgelehntes_abo_wird_geloggt(client, guild, hub, caplog):
+    await asked()
     with caplog.at_level(logging.WARNING, logger="integrations.webhook"):
         response = await client.get("/webhooks/youtube", params={
             "hub.mode": "denied", "hub.topic": TOPIC, "hub.reason": "nope"})
@@ -234,9 +299,17 @@ async def test_abgelehntes_abo_wird_geloggt(client, guild, caplog):
     assert "abgelehnt" in caplog.text and "nope" in caplog.text
 
 
-async def test_ohne_geheimnis_keine_bestaetigung(client, guild, yt, monkeypatch):
+async def test_ablehnung_ohne_eigene_anfrage_wird_nicht_geloggt(client, guild, caplog):
+    with caplog.at_level(logging.WARNING, logger="integrations.webhook"):
+        response = await client.get("/webhooks/youtube", params={
+            "hub.mode": "denied", "hub.topic": TOPIC, "hub.reason": "gefälscht"})
+    assert response.status == 200
+    assert "gefälscht" not in caplog.text
+
+
+async def test_ohne_geheimnis_keine_bestaetigung(client, guild, yt, override_settings):
     await channel_with_sub(guild)
-    monkeypatch.setattr(config, "YOUTUBE_WEBHOOK_SECRET", "")
+    override_settings(youtube_webhook_secret="")
     response = await client.get("/webhooks/youtube", params=verify())
     assert response.status == 404
 
@@ -260,8 +333,8 @@ async def test_falsche_signatur_204_und_nichts_passiert(client, server, headers)
     assert server.cog.pushes == []
 
 
-async def test_ohne_geheimnis_wird_nichts_verarbeitet(client, server, monkeypatch):
-    monkeypatch.setattr(config, "YOUTUBE_WEBHOOK_SECRET", "")
+async def test_ohne_geheimnis_wird_nichts_verarbeitet(client, server, override_settings):
+    override_settings(youtube_webhook_secret="")
     body = atom((CHANNEL, "v1"))
     response = await client.post("/webhooks/youtube", data=body,
                                  headers={"X-Hub-Signature": "sha1=" + hmac.new(b"", body, hashlib.sha1).hexdigest()})
@@ -579,8 +652,8 @@ async def test_merken_und_abo_scheitern_kanal_wird_trotzdem_angelegt(push, guild
     assert "nicht gemerkt" in caplog.text and "Hub nicht erreichbar" in caplog.text
 
 
-async def test_ohne_geheimnis_kein_abo(push, guild, platforms, hub, monkeypatch):
-    monkeypatch.setattr(config, "YOUTUBE_WEBHOOK_SECRET", "")
+async def test_ohne_geheimnis_kein_abo(push, guild, platforms, hub, override_settings):
+    override_settings(youtube_webhook_secret="")
     platforms.add("youtube", "@mkbhd", CHANNEL, "MKBHD")
     await stream_alert_service.add_alert(guild.id, "youtube", "@mkbhd", guild.live.id, None)
     await settle()

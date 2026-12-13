@@ -8,7 +8,8 @@ from systems.greeting_panel import open_style_panel
 from cogs.utils import get_lang
 from config import NEXUS_FOOTER
 from emojis import NexusEmojis
-from systems.ui import NexusView, error_msg
+from systems.ui import NexusView, error_msg, send_ephemeral
+from systems.hierarchy import can_set_setting_channel, format_issue
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +34,12 @@ class GoodbyeConfigView(NexusView):
     async def select_goodbye_channel(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
         await interaction.response.defer()
         channel = select.values[0]
+        # Wie im Dashboard (Einstellungen): im neuen Channel selbst schreiben dürfen
+        stored = await db_settings.get_guild(interaction.guild_id) or {}
+        target = interaction.guild.get_channel(channel.id)
+        if not (check := can_set_setting_channel(interaction.guild, interaction.user, "goodbye_channel_id", target, stored)):
+            await send_ephemeral(interaction, format_issue(check, self.lang))
+            return
         # Channel wählen = Opt-in: Goodbye wird gleichzeitig aktiviert.
         await db_settings.update_guild(interaction.guild_id, goodbye_channel_id=channel.id, goodbye_enabled=True)
         self.enabled = True

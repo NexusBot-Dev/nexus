@@ -1,9 +1,10 @@
-"""Ticket-Panel: ein Panel pro Server, gespeichert in ticket_settings.
+"""Ticket-Panels: mehrere pro Server (Limit `ticket_panels`), gespeichert in ticket_panels (db_ticket_panels).
 
-Gemeinsam genutzt von cogs/tickets.py (Slash-Command, Kontextmenü) und dashboard/tickets.py.
-Die Buttons tragen die category_id in der custom_id, beim Dropdown steckt sie im gewählten Wert —
-das Panel funktioniert also auch nach einem Neustart, ohne dass eine View im Speicher liegt.
-Darstellung (panel_mode): "buttons" oder "dropdown", gespeichert in ticket_settings.
+Gemeinsam genutzt von cogs/tickets.py (Slash-Command, Kontextmenü), systems/ticket_*.py und dashboard/tickets.py.
+Jedes Panel zeigt nur seine Kategorien (ticket_categories.panel_id). Die Buttons tragen die category_id in der
+custom_id, beim Dropdown steckt sie im gewählten Wert — ein Panel funktioniert also auch nach einem Neustart,
+ohne dass eine View im Speicher liegt, und gepostete Panels von vor Stufe 2 laufen unverändert weiter.
+Darstellung (mode): "buttons" oder "dropdown", pro Panel.
 """
 import logging
 
@@ -11,17 +12,19 @@ import discord
 
 from config import NEXUS_FOOTER
 from cogs.utils import get_lang
-from database import db_settings, db_ticket_categories, db_ticket_settings
+from database import db_limits, db_settings, db_ticket_categories, db_ticket_panels
 from systems.hierarchy import can_use_channel
+from systems.premium import is_premium
 
 log = logging.getLogger(__name__)
 
 PANEL_BUTTON_PREFIX = "nexus_ticket_open_"
 PANEL_SELECT_ID = "nexus_ticket_select"
+DEFAULT_TITLE = "🎫 Support"
 
 
 class PanelError(Exception):
-    """code: no_categories | no_channel | no_permission | not_a_panel"""
+    """code: no_categories | no_channel | no_permission | not_a_panel | not_found | limit"""
 
     def __init__(self, code: str):
         super().__init__(code)
@@ -59,27 +62,41 @@ def build_panel_view(categories: list[dict], mode: str = "buttons", placeholder:
     return view
 
 
-async def _panel_view(guild: discord.Guild, categories: list[dict], mode: str) -> discord.ui.View | None:
+async def _render(guild: discord.Guild, panel: dict) -> tuple[discord.Embed, discord.ui.View | None]:
+    """Embed und Bedienelemente eines Panels aus der DB (Text, Darstellung, seine Kategorien)."""
     lang = await get_lang(guild.id)
+    categories = await db_ticket_categories.get_panel_categories(guild.id, panel["id"])
     placeholder = lang.get("ticket_panel_select_placeholder", "Choose a category …")
-    return build_panel_view(categories, mode, placeholder)
+    embed = build_panel_embed(panel["title"], panel["description"], await db_settings.get_color(guild.id))
+    return embed, build_panel_view(categories, panel["mode"], placeholder)
+
+
+def _components(message: discord.Message):
+    for row in message.components:
+        yield from getattr(row, "children", [])
 
 
 def is_ticket_panel(message: discord.Message, bot_user_id: int) -> bool:
     """Nachricht von Nexus mit mindestens einem Ticket-Button oder dem Ticket-Dropdown."""
     if message.author.id != bot_user_id:
         return False
-    for row in message.components:
-        for child in getattr(row, "children", []):
-            custom_id = getattr(child, "custom_id", None) or ""
-            if custom_id.startswith(PANEL_BUTTON_PREFIX) or custom_id == PANEL_SELECT_ID:
-                return True
+    for child in _components(message):
+        custom_id = getattr(child, "custom_id", None) or ""
+        if custom_id.startswith(PANEL_BUTTON_PREFIX) or custom_id == PANEL_SELECT_ID:
+            return True
     return False
 
 
-async def _fetch_stored_panel(guild: discord.Guild, settings: dict) -> tuple[discord.Message | None, bool]:
+def panel_mode_of(message: discord.Message) -> str:
+    """Darstellung einer geposteten Panel-Nachricht: Dropdown, wenn sie das Ticket-Dropdown hat."""
+    if any(getattr(child, "custom_id", None) == PANEL_SELECT_ID for child in _components(message)):
+        return "dropdown"
+    return "buttons"
+
+
+async def _fetch_posted(guild: discord.Guild, panel: dict) -> tuple[discord.Message | None, bool]:
     """(Nachricht, gone). gone=True heißt: Channel oder Nachricht existiert nicht mehr."""
-    channel_id, message_id = settings.get("panel_channel_id"), settings.get("panel_message_id")
+    channel_id, message_id = panel.get("channel_id"), panel.get("message_id")
     if not channel_id or not message_id:
         return None, False
     channel = guild.get_channel(channel_id)
@@ -94,35 +111,52 @@ async def _fetch_stored_panel(guild: discord.Guild, settings: dict) -> tuple[dis
         return None, False
 
 
-async def publish_panel(
-    guild: discord.Guild,
-    title: str,
-    description: str,
-    channel: discord.abc.Messageable | None = None,
-    mode: str | None = None,
-) -> tuple[discord.Message, bool]:
-    """Panel speichern und anzeigen. Bearbeitet das bestehende Panel, wenn es im selben Channel
-    liegt, sonst wird neu gepostet und das alte gelöscht (ein Panel pro Server).
-    channel=None: im Channel des bestehenden Panels bleiben.
-    mode=None: gespeicherte Darstellung (Buttons/Dropdown) beibehalten.
+async def _delete_quietly(message: discord.Message, guild: discord.Guild) -> None:
+    try:
+        await message.delete()
+    except discord.HTTPException:
+        log.info("Ticket-Panel-Nachricht %s auf %s konnte nicht gelöscht werden.", message.id, guild.id)
+
+
+async def _get_panel(guild: discord.Guild, panel_id: int) -> dict:
+    panel = await db_ticket_panels.get_panel(panel_id, guild.id)
+    if panel is None:
+        raise PanelError("not_found")
+    return panel
+
+
+async def _panel_limit(guild_id: int) -> int:
+    return await db_limits.get_limit(guild_id, "ticket_panels", await is_premium(guild_id))
+
+
+async def create_first_panel(guild: discord.Guild, title: str, description: str) -> int:
+    """Server ohne Panel: In Discord entsteht das erste Panel beim ersten Posten (weitere nur im Dashboard).
+    Es bekommt alle Kategorien (Regel „ein Panel = alles“)."""
+    panel_id = await db_ticket_panels.create_panel(
+        guild.id, title[:db_ticket_panels.NAME_MAX], title, description, "buttons", await _panel_limit(guild.id),
+    )
+    if panel_id is None:
+        raise PanelError("limit")
+    return panel_id
+
+
+async def publish_panel(guild: discord.Guild, panel_id: int,
+                        channel: discord.abc.Messageable | None = None) -> tuple[discord.Message, bool]:
+    """Panel mit dem gespeicherten Text anzeigen. Bearbeitet die gepostete Nachricht, wenn sie im selben
+    Channel liegt, sonst wird neu gepostet und die alte gelöscht.
+    channel=None: im Channel der geposteten Nachricht bleiben.
     Rückgabe: (Nachricht, bearbeitet statt neu gepostet)."""
-    settings = await db_ticket_settings.get_ticket_settings(guild.id)
-    if mode is None:
-        mode = settings.get("panel_mode") or "buttons"
-    elif mode not in db_ticket_settings.PANEL_MODES:
-        raise ValueError(f"panel_mode muss einer dieser Werte sein: {db_ticket_settings.PANEL_MODES}")
-    categories = await db_ticket_categories.get_categories(guild.id)
-    if not categories:
+    panel = await _get_panel(guild, panel_id)
+    if not await db_ticket_categories.get_panel_categories(guild.id, panel_id):
         raise PanelError("no_categories")
 
-    old, _ = await _fetch_stored_panel(guild, settings)
+    old, _ = await _fetch_posted(guild, panel)
     if channel is None:
         if old is None:
             raise PanelError("no_channel")
         channel = old.channel
 
-    embed = build_panel_embed(title, description, await db_settings.get_color(guild.id))
-    view = await _panel_view(guild, categories, mode)
+    embed, view = await _render(guild, panel)
 
     message, edited = None, False
     if old is not None and old.channel.id == channel.id:
@@ -130,7 +164,7 @@ async def publish_panel(
             message = await old.edit(embed=embed, view=view)
             edited = True
         except discord.HTTPException as e:
-            log.warning("Ticket-Panel auf %s ließ sich nicht bearbeiten, poste neu: %s", guild.id, e)
+            log.warning("Ticket-Panel %s auf %s ließ sich nicht bearbeiten, poste neu: %s", panel_id, guild.id, e)
 
     if message is None:
         if not can_use_channel(channel, "send_messages", "embed_links"):
@@ -140,68 +174,114 @@ async def publish_panel(
         except discord.Forbidden:
             raise PanelError("no_permission")
         if old is not None and old.id != message.id:
-            try:
-                await old.delete()
-            except discord.HTTPException:
-                log.info("Altes Ticket-Panel %s auf %s konnte nicht gelöscht werden.", old.id, guild.id)
+            await _delete_quietly(old, guild)
 
-    await db_ticket_settings.update_ticket_settings(
-        guild.id,
-        panel_channel_id=message.channel.id,
-        panel_message_id=message.id,
-        panel_title=title,
-        panel_description=description,
-        panel_mode=mode,
-    )
+    await db_ticket_panels.update_panel(panel_id, guild.id, channel_id=message.channel.id, message_id=message.id)
     return message, edited
 
 
-async def refresh_panel(guild: discord.Guild) -> None:
-    """Buttons des gespeicherten Panels an die aktuellen Kategorien anpassen (nach Anlegen,
-    Umbenennen, Löschen). Best effort: Fehler werden nur geloggt."""
+async def refresh_panel(guild: discord.Guild, panel_id: int | None) -> None:
+    """Gepostete Nachricht an Text, Darstellung und Kategorien des Panels anpassen (nach Änderungen an
+    Kategorien oder am Panel). Best effort: Fehler werden nur geloggt."""
+    if panel_id is None:
+        return
     try:
-        settings = await db_ticket_settings.get_ticket_settings(guild.id)
-        if not settings.get("panel_message_id"):
+        panel = await db_ticket_panels.get_panel(panel_id, guild.id)
+        if panel is None or not panel.get("message_id"):
             return
-        message, gone = await _fetch_stored_panel(guild, settings)
+        message, gone = await _fetch_posted(guild, panel)
         if message is None:
             if gone:
-                # Panel wurde manuell gelöscht: Verweis entfernen, Text bleibt für das nächste Posten
-                await db_ticket_settings.update_ticket_settings(guild.id, panel_message_id=None)
+                # Nachricht wurde manuell gelöscht: Verweis entfernen, Text bleibt für das nächste Posten
+                await db_ticket_panels.update_panel(panel_id, guild.id, message_id=None)
             return
-        categories = await db_ticket_categories.get_categories(guild.id)
-        await message.edit(view=await _panel_view(guild, categories, settings.get("panel_mode") or "buttons"))
+        embed, view = await _render(guild, panel)
+        await message.edit(embed=embed, view=view)
     except Exception:
-        log.exception("Ticket-Panel auf %s konnte nicht aktualisiert werden.", guild.id)
+        log.exception("Ticket-Panel %s auf %s konnte nicht aktualisiert werden.", panel_id, guild.id)
 
 
-async def import_panel(guild: discord.Guild, message: discord.Message, bot_user_id: int) -> discord.Message:
-    """Ein altes Panel (vor dieser Funktion gepostet) übernehmen: Text speichern,
-    Buttons aktualisieren, ein anderes gespeichertes Panel löschen."""
+async def refresh_panels(guild: discord.Guild, *panel_ids: int | None) -> None:
+    """Mehrere Panels aktualisieren, z. B. das alte und das neue beim Umziehen einer Kategorie."""
+    for panel_id in dict.fromkeys(p for p in panel_ids if p is not None):
+        await refresh_panel(guild, panel_id)
+
+
+async def single_panel_id(guild_id: int) -> int | None:
+    """Die ID des Panels, wenn der Server genau eins hat."""
+    panels = await db_ticket_panels.get_panels(guild_id)
+    return panels[0]["id"] if len(panels) == 1 else None
+
+
+async def move_category(guild: discord.Guild, category_id: int, panel_id: int | None) -> bool:
+    """Kategorie in ein anderes Panel (oder in keins) verschieben; beide Panels werden aktualisiert.
+    Das Ziel-Panel muss der Aufrufer auf diesem Server geprüft haben. False: Kategorie nicht gefunden."""
+    found, old_panel_id = await db_ticket_panels.set_category_panel(category_id, guild.id, panel_id)
+    if found and old_panel_id != panel_id:
+        await refresh_panels(guild, old_panel_id, panel_id)
+    return found
+
+
+async def delete_panel(guild: discord.Guild, panel_id: int) -> bool:
+    """Panel löschen, samt geposteter Nachricht (best effort). Bleibt genau ein Panel übrig, bekommt es die
+    Kategorien ohne Panel und wird aktualisiert. False: Panel nicht gefunden."""
+    panel = await db_ticket_panels.delete_panel(panel_id, guild.id)
+    if panel is None:
+        return False
+    message, _ = await _fetch_posted(guild, panel)
+    if message is not None:
+        await _delete_quietly(message, guild)
+    await refresh_panel(guild, await single_panel_id(guild.id))
+    return True
+
+
+async def replaced_channel(guild: discord.Guild, panel: dict, message: discord.Message) -> discord.abc.GuildChannel | None:
+    """Kanal der bisherigen Panel-Nachricht, die beim Übernehmen von `message` gelöscht würde, sonst None.
+    Grundlage für die Rückfrage vor dem Übernehmen."""
+    if not panel.get("message_id") or panel["message_id"] == message.id:
+        return None
+    old, _ = await _fetch_posted(guild, panel)
+    return old.channel if old is not None else None
+
+
+async def import_panel(guild: discord.Guild, message: discord.Message, bot_user_id: int,
+                       panel_id: int | None) -> int:
+    """Eine gepostete Nexus-Panel-Nachricht für ein Panel übernehmen: Text speichern, die bisherige Nachricht
+    dieses Panels löschen, Buttons auf seine Kategorien setzen. panel_id=None legt ein neues Panel an
+    (Name = Titel, Darstellung wie die Nachricht). Rückgabe: ID des Panels."""
     if message.guild is None or message.guild.id != guild.id or not is_ticket_panel(message, bot_user_id):
         raise PanelError("not_a_panel")
 
     embed = message.embeds[0] if message.embeds else None
-    title = ((embed.title if embed and embed.title else None) or "🎫 Support")[:256]
-    description = ((embed.description if embed and embed.description else None) or "")[:1000]
+    title = ((embed.title if embed and embed.title else None) or DEFAULT_TITLE)[:db_ticket_panels.TITLE_MAX]
+    description = ((embed.description if embed and embed.description else None) or "")[:db_ticket_panels.DESCRIPTION_MAX]
 
-    settings = await db_ticket_settings.get_ticket_settings(guild.id)
-    old, _ = await _fetch_stored_panel(guild, settings)
-    if old is not None and old.id != message.id:
-        try:
-            await old.delete()
-        except discord.HTTPException:
-            log.info("Bisheriges Ticket-Panel %s auf %s konnte nicht gelöscht werden.", old.id, guild.id)
+    target = await _get_panel(guild, panel_id) if panel_id is not None else None
 
-    await db_ticket_settings.update_ticket_settings(
-        guild.id,
-        panel_channel_id=message.channel.id,
-        panel_message_id=message.id,
-        panel_title=title,
-        panel_description=description,
-    )
-    await refresh_panel(guild)
-    return message
+    # War die Nachricht bisher das Panel eines anderen Panels: dort nur den Verweis entfernen,
+    # damit nicht zwei Panels dieselbe Nachricht bearbeiten
+    other = await db_ticket_panels.get_panel_by_message(guild.id, message.id)
+    if other is not None and other["id"] != panel_id:
+        await db_ticket_panels.update_panel(other["id"], guild.id, channel_id=None, message_id=None)
+
+    if target is None:
+        panel_id = await db_ticket_panels.create_panel(
+            guild.id, title[:db_ticket_panels.NAME_MAX], title, description, panel_mode_of(message),
+            await _panel_limit(guild.id), channel_id=message.channel.id, message_id=message.id,
+        )
+        if panel_id is None:
+            raise PanelError("limit")
+    else:
+        old, _ = await _fetch_posted(guild, target)
+        if old is not None and old.id != message.id:
+            await _delete_quietly(old, guild)
+        await db_ticket_panels.update_panel(
+            panel_id, guild.id, channel_id=message.channel.id, message_id=message.id,
+            title=title, description=description,
+        )
+
+    await refresh_panel(guild, panel_id)
+    return panel_id
 
 
 async def reset_panel_select(message: discord.Message) -> None:

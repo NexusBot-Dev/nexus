@@ -4,7 +4,7 @@ Nexus abonniert beim Hub von Google je überwachtem Kanal das Thema TOPIC_URL. D
 CALLBACK_URL (integrations/webhook.py) und schickt danach bei neuen Videos (und geänderten Titeln) ein Atom-XML per
 POST. Doku: https://developers.google.com/youtube/v3/guides/push_notifications
 
-Ohne YOUTUBE_WEBHOOK_SECRET ist alles aus: keine Abos, Benachrichtigungen werden verworfen. Die 15-Minuten-Abfrage
+Ohne youtube_webhook_secret (config.Settings) ist alles aus: keine Abos, Benachrichtigungen werden verworfen. Die 15-Minuten-Abfrage
 (integrations/youtube_polling.py) läuft so oder so weiter.
 """
 import asyncio
@@ -32,6 +32,7 @@ TOPIC_URL = "https://www.youtube.com/xml/feeds/videos.xml?channel_id={channel_id
 LEASE_SECONDS = 10 * 24 * 3600          # gewünscht; der Hub kann kürzen — gespeichert wird, was er bestätigt
 RENEW_BEFORE = timedelta(days=2)        # so lange vor Ablauf wird erneuert
 MIN_REQUEST_GAP = 6 * 3600              # je Kanal höchstens eine Anfrage in dieser Zeit (Sekunden)
+PENDING_SECONDS = 3600                  # so lange nimmt Nexus die Bestätigung einer eigenen Anfrage an (Sekunden)
 REQUEST_PAUSE = 1.0                     # Pause zwischen zwei Anfragen beim Erneuern
 MAX_BODY = 256 * 1024                   # größere Benachrichtigungen werden verworfen
 
@@ -41,11 +42,13 @@ _NS = {
 }
 
 _last_request: dict[str, float] = {}    # Kanal-ID → Zeitpunkt der letzten Anfrage (time.monotonic)
+# Offene Anfragen beim Hub: (hub.mode, Kanal-ID) → Zeitpunkt (time.monotonic). Nur dazu passt eine Bestätigung
+_pending: dict[tuple[str, str], float] = {}
 _tasks: set[asyncio.Task] = set()
 
 
 def enabled() -> bool:
-    return bool(config.YOUTUBE_WEBHOOK_SECRET)
+    return bool(config.settings().youtube_webhook_secret)
 
 
 def topic_url(channel_id: str) -> str:
@@ -70,7 +73,7 @@ def channel_id_from_topic(topic: str) -> str | None:
 
 def signature_valid(body: bytes, header: str | None) -> bool:
     """X-Hub-Signature: "sha1=<hex>" — HMAC-SHA1 über den Body mit unserem Geheimnis."""
-    secret = config.YOUTUBE_WEBHOOK_SECRET
+    secret = config.settings().youtube_webhook_secret
     if not secret or not header:
         return False
     method, _, signature = header.partition("=")
@@ -105,11 +108,31 @@ def parse_notification(body: bytes) -> list[Pushed]:
 
 # ─── Abos beim Hub ───────────────────────────────────────────────────────────
 
+def _remember_request(mode: str, channel_id: str) -> None:
+    now = time.monotonic()
+    for key in [k for k, asked in _pending.items() if now - asked > PENDING_SECONDS]:
+        del _pending[key]
+    _pending[(mode, channel_id)] = now
+
+
+def take_pending(mode: str, channel_id: str) -> bool:
+    """True, wenn Nexus genau diese Anfrage (Abo bzw. Kündigung für diesen Kanal) in den letzten PENDING_SECONDS
+    selbst beim Hub gestellt hat — und danach nicht mehr: Jede Anfrage wird höchstens einmal bestätigt.
+
+    Den Bestätigungs-GET an CALLBACK_URL kann jeder schicken. Ohne diese Prüfung könnte ein Fremder z. B. eine lange
+    Laufzeit eintragen (dann erneuert Nexus das Abo nicht mehr und Pushes bleiben aus) oder herausfinden, welche
+    Kanäle überwacht werden."""
+    asked = _pending.pop((mode, channel_id), None)
+    return asked is not None and time.monotonic() - asked <= PENDING_SECONDS
+
+
 async def request(mode: str, channel_id: str) -> bool:
     """Abo anfragen bzw. kündigen. Der Hub bestätigt danach per GET (verify=async). True = angenommen."""
     if not enabled():
         return False
     _last_request[channel_id] = time.monotonic()
+    # Vor dem Senden merken: Der Hub kann schon bestätigen, bevor seine Antwort auf die Anfrage hier ankommt
+    _remember_request(mode, channel_id)
     data = {
         "hub.mode": mode,
         "hub.topic": topic_url(channel_id),
@@ -117,15 +140,17 @@ async def request(mode: str, channel_id: str) -> bool:
         "hub.verify": "async",
     }
     if mode == "subscribe":
-        data["hub.secret"] = config.YOUTUBE_WEBHOOK_SECRET
+        data["hub.secret"] = config.settings().youtube_webhook_secret
         data["hub.lease_seconds"] = str(LEASE_SECONDS)
     try:
         status, text = await _post_hub(data)
     except Exception as e:
+        _pending.pop((mode, channel_id), None)
         log.warning("YouTube-Push: %s für %s fehlgeschlagen: %r", mode, channel_id, e)
         return False
     if status in (202, 204):
         return True
+    _pending.pop((mode, channel_id), None)
     log.warning("YouTube-Push: %s für %s abgelehnt (%s): %s", mode, channel_id, status, text[:200])
     return False
 
@@ -154,11 +179,12 @@ async def unsubscribe(monitored: dict) -> None:
 
 
 def lease_expires(lease_seconds: str | None, now: datetime | None = None) -> datetime | None:
-    """Ablauf aus hub.lease_seconds der Bestätigung (UTC, ohne Zeitzone wie in der Datenbank)."""
-    if not lease_seconds or not lease_seconds.isdigit():
+    """Ablauf aus hub.lease_seconds der Bestätigung (UTC, ohne Zeitzone wie in der Datenbank). Höchstens die
+    angefragte Laufzeit (LEASE_SECONDS): Der Hub darf kürzen, nicht verlängern — mehr hieße zu spät erneuern."""
+    if not lease_seconds or not lease_seconds.isascii() or not lease_seconds.isdigit():
         return None
     now = now or datetime.now(UTC)
-    return (now + timedelta(seconds=int(lease_seconds))).replace(tzinfo=None)
+    return (now + timedelta(seconds=min(int(lease_seconds), LEASE_SECONDS))).replace(tzinfo=None)
 
 
 async def renew_subscriptions(*, pause: float = REQUEST_PAUSE) -> dict:

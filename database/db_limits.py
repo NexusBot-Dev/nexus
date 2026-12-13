@@ -1,6 +1,6 @@
 import time
-import aiomysql
-import database.database as db
+
+from database.query import fetch_all, fetch_value
 
 _limits_cache: dict[str, tuple[int, int]] = {}   # feature_key -> (free_limit, premium_limit)
 _cache_loaded_at: float = 0
@@ -8,25 +8,19 @@ CACHE_DURATION = 86400  # 24h
 
 async def _refresh_cache():
     global _cache_loaded_at
-    async with db.pool.acquire() as conn:
-        async with conn.cursor(aiomysql.DictCursor) as cur:
-            await cur.execute("SELECT feature_key, free_limit, premium_limit FROM feature_limits")
-            rows = await cur.fetchall()
-            _limits_cache.clear()
-            for row in rows:
-                _limits_cache[row["feature_key"]] = (row["free_limit"], row["premium_limit"])
-            _cache_loaded_at = time.time()
+    rows = await fetch_all("SELECT feature_key, free_limit, premium_limit FROM feature_limits")
+    _limits_cache.clear()
+    for row in rows:
+        _limits_cache[row["feature_key"]] = (row["free_limit"], row["premium_limit"])
+    _cache_loaded_at = time.time()
 
 async def get_limit(guild_id: int, feature_key: str, is_premium_guild: bool) -> int:
-    async with db.pool.acquire() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                "SELECT limit_value FROM guild_limit_overrides WHERE guild_id = %s AND feature_key = %s",
-                (guild_id, feature_key),
-            )
-            row = await cur.fetchone()
-            if row:
-                return row[0]
+    override = await fetch_value(
+        "SELECT limit_value FROM guild_limit_overrides WHERE guild_id = %s AND feature_key = %s",
+        (guild_id, feature_key),
+    )
+    if override is not None:   # Spalte ist NOT NULL: None heißt „keine Ausnahme für diesen Server“
+        return override
 
     if not _limits_cache or time.time() - _cache_loaded_at > CACHE_DURATION:
         await _refresh_cache()

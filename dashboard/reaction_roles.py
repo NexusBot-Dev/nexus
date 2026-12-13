@@ -1,12 +1,13 @@
 import asyncio
 import discord
-from .registry import register_action, parse_id, DashCtx, DashboardError, InvalidRequest
+from .registry import register_action, parse_id, DashCtx, DashboardError, InvalidRequest, RenderedError
 from database import db_settings, db_reaction_roles
 from systems.premium import is_premium
-from cogs.reaction_roles import _entry_cap, _update_dropdown_message, repost_panel, save_panel_text
+from systems.reaction_role_panel import _entry_cap, _update_dropdown_message, repost_panel, save_panel_text
 from cogs.utils import get_lang
-from systems.hierarchy import can_grant_role, can_set_up_self_roles, issue_text
+from systems.hierarchy import can_grant_role, can_set_up_self_roles, can_use_channel, issue_text
 from .health import plain_mentions
+from .access import channel_name, require_channel_access
 
 @register_action("reaction_roles", "list-groups")
 async def list_groups(ctx: DashCtx) -> dict:
@@ -53,7 +54,7 @@ async def list_messages(ctx: DashCtx) -> dict:
         messages.append({
             "message_id": str(ref["message_id"]),
             "channel_id": str(ref["channel_id"]),
-            "channel_name": channel.name if channel else None,
+            "channel_name": channel_name(ctx, channel),
             "title": ref["title"],
             "description": ref["description"],
             "display_mode": ref.get("display_mode", "reaction"),
@@ -82,11 +83,15 @@ async def create_message(ctx: DashCtx) -> dict:
 
     # Vor dem Posten prüfen — sonst bliebe eine Nachricht zurück, an die der User keine Rolle hängen darf
     if not (check := can_set_up_self_roles(guild, ctx.actor)):
-        raise ValueError(issue_text(check, ctx.lang))
+        raise RenderedError(issue_text(check, ctx.lang))
 
     channel = guild.get_channel(channel_id)
     if channel is None:
         raise DashboardError("dash_err_channel_gone")
+    require_channel_access(ctx, channel)
+    # Vorher prüfen statt Discords 403 abzuwarten: Abgelehnte Anfragen zählen gegen die IP des Bots
+    if not can_use_channel(channel, "send_messages", "embed_links"):
+        raise DashboardError("dash_err_no_post_permission")
 
     color = await db_settings.get_color(guild_id)
     embed = discord.Embed(title=title, description=description, color=color)
@@ -126,19 +131,22 @@ async def add_entry(ctx: DashCtx) -> dict:
     if role is None:
         raise DashboardError("dash_err_role_gone")
     if not (check := can_grant_role(guild, role, ctx.actor)):
-        raise ValueError(plain_mentions(guild, issue_text(check, ctx.lang)))
-
-    channel = guild.get_channel(channel_id)
-    if channel is None:
-        raise DashboardError("dash_err_channel_gone")
-    try:
-        message = await channel.fetch_message(message_id)
-    except discord.NotFound:
-        raise DashboardError("dash_err_message_not_found") from None
+        raise RenderedError(plain_mentions(guild, issue_text(check, ctx.lang), viewer=ctx.actor, lang=ctx.lang))
 
     msg_ref = await db_reaction_roles.get_message_ref(guild_id, message_id)
     if msg_ref is None:
         raise DashboardError("dash_err_rr_unknown_message")
+    if msg_ref["channel_id"] != channel_id:
+        raise InvalidRequest(f"Nachricht {message_id} liegt nicht in Channel {channel_id}")
+
+    channel = guild.get_channel(channel_id)
+    if channel is None:
+        raise DashboardError("dash_err_channel_gone")
+    require_channel_access(ctx, channel)   # vor der Anfrage an Discord
+    try:
+        message = await channel.fetch_message(message_id)
+    except discord.NotFound:
+        raise DashboardError("dash_err_message_not_found") from None
 
     existing_emoji = await db_reaction_roles.get_reaction_role(guild_id, message_id, emoji)
     if existing_emoji is not None:
@@ -173,6 +181,24 @@ async def add_entry(ctx: DashCtx) -> dict:
 
     return {"entry_id": new_id, "role_id": str(role_id), "role_name": role.name, "emoji": emoji, "mode": mode}
 
+async def _panel_channel(guild: discord.Guild, message_id: int):
+    """Channel einer geposteten Reaction-Role-Nachricht (None, wenn unbekannt oder gelöscht).
+    Gleiche Quelle wie save_panel_text: Metadaten, bei Alt-Panels ohne Metadaten die Einträge."""
+    msg_ref = await db_reaction_roles.get_message_ref(guild.id, message_id)
+    if msg_ref is not None:
+        return guild.get_channel(msg_ref["channel_id"])
+    entries = await db_reaction_roles.get_reaction_roles(guild.id, message_id)
+    return guild.get_channel(entries[0]["channel_id"]) if entries else None
+
+async def _require_panel_access(ctx: DashCtx, message_id: int):
+    """Wer ein gepostetes Panel ändert (Text, Reaktionen, Dropdown, Rollen), muss in dessen Channel selbst schreiben
+    dürfen — wie bei embeds/edit. Sonst ließe sich über Nexus z. B. ein Panel in #regeln umbauen oder abräumen.
+    Gibt den Channel zurück (None, wenn er gelöscht ist: dann ist in Discord nichts mehr zu ändern)."""
+    channel = await _panel_channel(ctx.guild, message_id)
+    if channel is not None:
+        require_channel_access(ctx, channel)
+    return channel
+
 @register_action("reaction_roles", "update-message")
 async def update_message(ctx: DashCtx) -> dict:
     guild, payload = ctx.guild, ctx.payload
@@ -188,7 +214,9 @@ async def update_message(ctx: DashCtx) -> dict:
         raise DashboardError("dash_err_rr_description_too_long")
 
     if not (check := can_set_up_self_roles(guild, ctx.actor)):
-        raise ValueError(issue_text(check, ctx.lang))
+        raise RenderedError(issue_text(check, ctx.lang))
+    # Der neue Text erscheint sofort in der geposteten Nachricht (sonst ließe sich so ein Text in #regeln setzen)
+    await _require_panel_access(ctx, message_id)
 
     status = await save_panel_text(guild, message_id, title, description)
     if status == "gone":
@@ -216,12 +244,13 @@ async def update_entry(ctx: DashCtx) -> dict:
     if role is None:
         raise DashboardError("dash_err_role_gone")
     if not (check := can_grant_role(guild, role, ctx.actor)):
-        raise ValueError(plain_mentions(guild, issue_text(check, ctx.lang)))
+        raise RenderedError(plain_mentions(guild, issue_text(check, ctx.lang), viewer=ctx.actor, lang=ctx.lang))
 
     entries = await db_reaction_roles.get_reaction_roles(guild_id, message_id)
     entry = next((e for e in entries if e["id"] == entry_id), None)
     if entry is None:
         raise DashboardError("dash_err_rr_entry_not_found")
+    await _require_panel_access(ctx, message_id)
 
     # Gleiche Rolle: nichts zu tun (UPDATE würde 0 Zeilen melden und wie ein Fehler aussehen)
     if role_id != entry["role_id"]:
@@ -245,11 +274,12 @@ async def repost_message(ctx: DashCtx) -> dict:
     channel_id = parse_id(payload.get("channel_id"), "Gültiger Channel wird benötigt")
 
     if not (check := can_set_up_self_roles(guild, ctx.actor)):
-        raise ValueError(issue_text(check, ctx.lang))
+        raise RenderedError(issue_text(check, ctx.lang))
 
     channel = guild.get_channel(channel_id)
     if not isinstance(channel, discord.TextChannel):
         raise DashboardError("dash_err_channel_gone")
+    require_channel_access(ctx, channel)
 
     # Server-Sprache: repost_panel schreibt (z. B. den Ersatztitel) in die Discord-Nachricht
     result = await repost_panel(guild, message_id, channel, await get_lang(guild_id))
@@ -258,7 +288,7 @@ async def repost_message(ctx: DashCtx) -> dict:
     if result.status == "still_there":
         raise DashboardError("dash_err_rr_repost_still_there")
     if result.status == "no_perms":
-        raise ValueError(plain_mentions(guild, issue_text(result.check, ctx.lang)))
+        raise RenderedError(plain_mentions(guild, issue_text(result.check, ctx.lang), viewer=ctx.actor, lang=ctx.lang))
     if result.status == "send_failed":
         raise DashboardError("dash_err_discord_rejected")
 
@@ -272,7 +302,7 @@ async def repost_message(ctx: DashCtx) -> dict:
 
 @register_action("reaction_roles", "delete-entry")
 async def delete_entry(ctx: DashCtx) -> dict:
-    guild, guild_id, payload = ctx.guild, ctx.guild_id, ctx.payload
+    guild_id, payload = ctx.guild_id, ctx.payload
     entry_id = payload.get("entry_id")
     channel_id = payload.get("channel_id")
     message_id = payload.get("message_id")
@@ -281,14 +311,18 @@ async def delete_entry(ctx: DashCtx) -> dict:
     if not all([entry_id, channel_id, message_id, emoji]):
         raise InvalidRequest("entry_id, channel_id, message_id und emoji werden benötigt")
     entry_id = parse_id(entry_id, "Ungültige entry_id")
-    channel_id = parse_id(channel_id, "Ungültige channel_id")
+    parse_id(channel_id, "Ungültige channel_id")   # Channel kommt aus der DB, nicht aus dem Request
     message_id = parse_id(message_id, "Ungültige message_id")
+
+    # Der Eintrag muss zu dieser Nachricht gehören — sonst prüfte die Channel-Prüfung die falsche Nachricht
+    if not any(e["id"] == entry_id for e in await db_reaction_roles.get_reaction_roles(guild_id, message_id)):
+        raise DashboardError("dash_err_rr_entry_not_found")
+    channel = await _require_panel_access(ctx, message_id)
 
     deleted = await db_reaction_roles.delete_reaction_role(entry_id, guild_id)
     if not deleted:
         raise DashboardError("dash_err_rr_entry_not_found")
 
-    channel = guild.get_channel(channel_id)
     if channel is not None:
         try:
             msg_ref = await db_reaction_roles.get_message_ref(guild_id, message_id)
@@ -311,15 +345,17 @@ async def delete_message_entries(ctx: DashCtx) -> dict:
     message_id = payload.get("message_id")
     if not channel_id or not message_id:
         raise InvalidRequest("channel_id und message_id werden benötigt")
-    channel_id = parse_id(channel_id, "Ungültige channel_id")
+    parse_id(channel_id, "Ungültige channel_id")   # Channel kommt aus der DB, nicht aus dem Request
     message_id = parse_id(message_id, "Ungültige message_id")
 
     msg_ref = await db_reaction_roles.get_message_ref(guild_id, message_id)
     if msg_ref is None:
         raise DashboardError("dash_err_rr_unknown_message")
 
-    channel = guild.get_channel(channel_id)
+    # Channel aus der DB (nicht aus dem Request) und geprüft, bevor etwas gelöscht wird
+    channel = guild.get_channel(msg_ref["channel_id"])
     if channel is not None:
+        require_channel_access(ctx, channel)
         try:
             message = await channel.fetch_message(message_id)
             display_mode = msg_ref["display_mode"]

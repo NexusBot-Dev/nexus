@@ -2,7 +2,7 @@ import logging
 import aiohttp
 import discord
 from discord.ext import commands
-from config import DBL_TOKEN
+from config import settings
 from translations import COMMAND_LOCALES
 
 log = logging.getLogger(__name__)
@@ -50,7 +50,7 @@ async def post_commands_to_dbl(bot: commands.Bot):
 
     commands_payload = build_dbl_commands(bot.tree)
     url = f"https://discordbotlist.com/api/v1/bots/{bot.user.id}/commands"
-    headers = {"Authorization": f"Bot {DBL_TOKEN}", "Content-Type": "application/json"}
+    headers = {"Authorization": f"Bot {settings().dbl_token}", "Content-Type": "application/json"}
 
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
@@ -78,7 +78,7 @@ async def post_server_count_to_dbl(bot: commands.Bot):
 
     url = f"https://discordbotlist.com/api/v1/bots/{bot.user.id}/stats"
     headers = {
-        "Authorization": f"Bot {DBL_TOKEN}",
+        "Authorization": f"Bot {settings().dbl_token}",
         "Content-Type": "application/json",
     }
     try:

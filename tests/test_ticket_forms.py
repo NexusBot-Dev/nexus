@@ -7,13 +7,14 @@ import types
 import discord
 import pytest
 
-from cogs import tickets as tickets_cog
-from cogs.tickets import Tickets, TicketProblemModal, _category_overview
+from cogs.tickets import Tickets
 from config import DASHBOARD_URL
 from database import db_settings, db_ticket_forms
 from emojis import NexusEmojis
-from systems import ticket_forms
+from systems import ticket_forms, ticket_open
+from systems.ticket_category_ui import _category_overview
 from systems.ticket_forms import FormError, file_allowed, parse_form, post_files, split_by_size
+from systems.ticket_open import TicketProblemModal
 from tests.conftest import add_guild, query, query_one, run, t
 from translations import TRANSLATIONS
 from tests.fakes import FakeInteraction
@@ -324,13 +325,13 @@ async def test_hinweis_wenn_dateien_nicht_ankommen(tickets, monkeypatch):
     form_id = await save(tickets)
     modal = TicketProblemModal(tickets.category_id, "Support", LANG, await db_ticket_forms.get_form(form_id, tickets.id))
     replies_before_files = []
-    real_post_files = tickets_cog.post_files
+    real_post_files = ticket_open.post_files
 
     async def post_files_spy(channel, attachments, size_limit):
         replies_before_files.append(len(inter.sent))
         return await real_post_files(channel, attachments, size_limit)
 
-    monkeypatch.setattr(tickets_cog, "post_files", post_files_spy)
+    monkeypatch.setattr(ticket_open, "post_files", post_files_spy)
     inter = FakeInteraction(tickets)
     [item] = [i for i in modal.form_items if i.field["type"] == "file"]
     for other in modal.form_items:
@@ -504,7 +505,7 @@ async def test_aeltere_formulare_hoechstens_zehn_dateien(tickets):
 
 async def test_pause_nach_dem_oeffnen(tickets, monkeypatch):
     clock = [1000.0]
-    monkeypatch.setattr(tickets_cog.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ticket_open.time, "monotonic", lambda: clock[0])
     await query("INSERT INTO ticket_categories (guild_id, name, category_channel_id) VALUES (%s, 'Andere', %s)",
                 tickets.id, tickets.ticket_parent.id)
     other = (await query_one("SELECT id FROM ticket_categories WHERE name = 'Andere'"))["id"]
@@ -534,7 +535,7 @@ async def test_pause_nach_dem_oeffnen(tickets, monkeypatch):
 
 
 async def test_pause_gilt_pro_mitglied_und_server(tickets, bot):
-    tickets_cog._mark_ticket_opened(tickets.id, tickets.admin.id)
-    assert tickets_cog._cooldown_remaining(tickets.id, tickets.admin.id) == 60
-    assert tickets_cog._cooldown_remaining(tickets.id, tickets.member.id) == 0
-    assert tickets_cog._cooldown_remaining(tickets.id + 1, tickets.admin.id) == 0
+    ticket_open._mark_ticket_opened(tickets.id, tickets.admin.id)
+    assert ticket_open._cooldown_remaining(tickets.id, tickets.admin.id) == 60
+    assert ticket_open._cooldown_remaining(tickets.id, tickets.member.id) == 0
+    assert ticket_open._cooldown_remaining(tickets.id + 1, tickets.admin.id) == 0

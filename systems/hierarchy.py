@@ -19,6 +19,8 @@ class Issue(str, Enum):
     AUTO_ROLE_DANGEROUS = "auto_role_dangerous" # Auto-Rolle mit Mod-/Admin-Rechten: bekäme jeder, der beitritt
     ACTOR_MISSING_PERMS = "actor_missing_perms" # dem ausführenden User fehlt eine Permission
     NO_CHANNEL_ACCESS  = "no_channel_access"   # Channel nicht sichtbar
+    ACTOR_CHANNEL_PERMS = "actor_channel_perms" # dem ausführenden User fehlen Rechte in einem Channel
+    PING_ROLE_NOT_MENTIONABLE = "ping_role_not_mentionable"  # Rolle nicht erwähnbar, User darf sie nicht pingen
 
 @dataclass(frozen=True)
 class PermCheck:
@@ -216,6 +218,111 @@ def can_apply_overwrites(
         return PermCheck(Issue.MISSING_PERMS, missing=tuple(sorted(lacking)))
     return OK
 
+def actor_can_use_channel(actor: discord.Member, channel: discord.abc.GuildChannel, *perms: str) -> PermCheck:
+    """Darf `actor` selbst in diesem Channel X tun? view_channel wird immer mitgeprüft.
+
+    Für alles, was Nexus im Auftrag eines Users in einen Channel schreibt oder daraus liest (Dashboard: Embeds,
+    Giveaways, Panels, Alerts, Log-Ziele …). Nexus hat meist mehr Rechte als der User — ohne diese Prüfung ließe
+    sich über Nexus in Channels posten oder aus Channels lesen, die der User selbst nicht sehen darf."""
+    have = channel.permissions_for(actor)
+    if missing := tuple(p for p in ("view_channel", *perms) if not getattr(have, p, False)):
+        return PermCheck(Issue.ACTOR_CHANNEL_PERMS, missing=missing, subject=channel.mention)
+    return OK
+
+def can_set_ticket_roles(guild: discord.Guild, actor: discord.Member,
+                         category: discord.abc.GuildChannel | None) -> PermCheck:
+    """Rollen einer Ticket-Kategorie festlegen: Diese Rollen sehen alle künftigen Tickets dort.
+
+    Wie in Discord, wo man Zugriff auf einen Kanal nur mit „Rollen verwalten“ vergeben kann und nur auf Kanäle,
+    die man selbst sieht — sonst trüge sich jemand mit „Server verwalten“ selbst als Support-Rolle von z. B.
+    „Beschwerden“ ein. `category` ist die Discord-Kategorie der Tickets; None, wenn es sie (noch) nicht gibt.
+    Eine neu angelegte Kategorie ist nur für Admins sichtbar, ihre Rollen legen also Admins fest."""
+    if actor.id == guild.owner_id or actor.guild_permissions.administrator:
+        return OK
+    if not actor.guild_permissions.manage_roles:
+        return PermCheck(Issue.ACTOR_MISSING_PERMS, missing=("manage_roles",))
+    if category is None:
+        return PermCheck(Issue.ACTOR_MISSING_PERMS, missing=("administrator",))
+    return actor_can_use_channel(actor, category)
+
+def actor_missing(actor: discord.Member, *perms: str) -> PermCheck:
+    """Fehlen dem ausführenden User diese Rechte (serverweit)? Owner und Admins haben alle."""
+    have = actor.guild_permissions
+    if missing := tuple(p for p in perms if not getattr(have, p, False)):
+        return PermCheck(Issue.ACTOR_MISSING_PERMS, missing=missing)
+    return OK
+
+# Was die Stufen der AutoMod-Eskalation tun und was man dafür in Discord selbst dürfen muss (/warn, /timeout, …)
+ESCALATION_ACTION_PERMS: dict[str, str] = {
+    "warn": "moderate_members", "timeout": "moderate_members", "kick": "kick_members", "ban": "ban_members",
+}
+
+def can_set_escalation(actor: discord.Member, steps: list[dict]) -> PermCheck:
+    """Eskalation einrichten — oder ändern, was AutoMod erkennt, während sie straft: nur, wer die Strafen ihrer
+    Stufen selbst verhängen darf. Sonst richtet jemand mit „Server verwalten“ „ab 1 Verstoß: Bann“ samt eigenem
+    Wortfilter ein und lässt Nexus massenhaft bannen (wie beim Honeypot)."""
+    needed = dict.fromkeys(ESCALATION_ACTION_PERMS[s["action"]] for s in steps if s.get("action") in ESCALATION_ACTION_PERMS)
+    return actor_missing(actor, *needed)
+
+def can_manage_events(actor: discord.Member) -> PermCheck:
+    """Nexus legt Server-Events an (Streamplan), mit Text und Bild, die alle sehen — wie in Discord nur mit
+    „Events erstellen“."""
+    return actor_missing(actor, "create_events")
+
+def can_change_log_channel(actor: discord.Member, current: discord.abc.GuildChannel | None) -> PermCheck:
+    """Log-Ziel ändern oder leeren: nur, wer die Logs am bisherigen Ort selbst lesen kann.
+
+    Sonst könnte jemand mit „Server verwalten“ Logs, die ein Admin bewusst in einen geschützten Channel schickt
+    (Ticket-Transkripte, Mod-Logs), zu sich umleiten. Den Log-Channel aus /setup sehen alle mit „Server verwalten“ —
+    für sie ändert sich nichts. Gibt es noch kein Ziel (oder den Channel nicht mehr), ist nichts zu schützen."""
+    if current is None:
+        return OK
+    return actor_can_use_channel(actor, current, "read_message_history")
+
+# Kanal-Einstellungen (Dashboard und /settings, /setup): was der User im neuen Channel selbst dürfen muss.
+# Nexus postet dort in seinem Auftrag; in Log-Channels landen die Logs (lesen). Den Regel-Channel verlinkt Nexus nur.
+SETTING_CHANNEL_PERMS: dict[str, tuple[str, ...]] = {
+    "log_channel_id":          ("read_message_history",),
+    "ticket_log_channel_id":   ("read_message_history",),
+    "rules_channel_id":        (),
+    "welcome_channel_id":      ("send_messages",),
+    "boost_channel_id":        ("send_messages",),
+    "announcement_channel_id": ("send_messages",),
+    "goodbye_channel_id":      ("send_messages",),
+}
+LOG_CHANNEL_SETTINGS = frozenset({"log_channel_id", "ticket_log_channel_id"})
+
+def current_log_target(guild: discord.Guild, key: str, stored: dict) -> discord.abc.GuildChannel | None:
+    """Wohin die Logs dieses Felds gerade gehen. Ticket-Transkripte: eigener Channel, sonst der allgemeine
+    Log-Channel (systems/ticket_close.py)."""
+    channel_id = stored.get(key) or (stored.get("log_channel_id") if key == "ticket_log_channel_id" else None)
+    return guild.get_channel(channel_id) if channel_id else None
+
+def can_set_setting_channel(guild: discord.Guild, actor: discord.Member, key: str,
+                            new: discord.abc.GuildChannel | None, stored: dict) -> PermCheck:
+    """Darf `actor` die Kanal-Einstellung `key` auf `new` setzen (None = leeren)? stored: gespeicherte Einstellungen.
+    Log-Ziele nur, wenn er die Logs am bisherigen Ort lesen kann; im neuen Channel muss er selbst können, was Nexus
+    dort für ihn tut (SETTING_CHANNEL_PERMS)."""
+    if key in LOG_CHANNEL_SETTINGS and not (check := can_change_log_channel(actor, current_log_target(guild, key, stored))):
+        return check
+    if new is not None:
+        return actor_can_use_channel(actor, new, *SETTING_CHANNEL_PERMS[key])
+    return OK
+
+def can_set_ping_role(actor: discord.Member, role: discord.Role) -> PermCheck:
+    """Darf `actor` diese Rolle als Ping-Rolle (Stream-Alerts) einrichten?
+
+    Nexus pingt die Rolle bei jedem Live-Alert. Ist sie nicht für alle erwähnbar, könnte Nexus sie nur mit dem Recht
+    „@everyone, @here und alle Rollen erwähnen“ pingen — das muss dann auch der User haben, sonst ließe sich über
+    Nexus eine Rolle massenhaft anpingen, die er selbst nicht erwähnen darf."""
+    if role.is_default():
+        return PermCheck(Issue.ROLE_DEFAULT, subject=role.name)
+    if role.managed:
+        return PermCheck(Issue.ROLE_MANAGED, subject=role.mention)
+    if not role.mentionable and not actor.guild_permissions.mention_everyone:
+        return PermCheck(Issue.PING_ROLE_NOT_MENTIONABLE, missing=("mention_everyone",), subject=role.mention)
+    return OK
+
 # ─── Diagnose (/setup check, Dashboard) ───────────────────────────────────────
 
 def dangerous_roles_above_bot(guild: discord.Guild) -> list[discord.Role]:
@@ -255,6 +362,8 @@ _FALLBACKS: dict[Issue, str] = {
     Issue.AUTO_ROLE_DANGEROUS: "{subject} has moderation/admin permissions ({perms}). Every new member would get them, so it can't be an auto role.",
     Issue.ACTOR_MISSING_PERMS: "You're missing the following permissions: {perms}",
     Issue.NO_CHANNEL_ACCESS: "I can't see {subject}. Please give Nexus access to that channel.",
+    Issue.ACTOR_CHANNEL_PERMS: "You're missing permissions in {subject}: {perms}",
+    Issue.PING_ROLE_NOT_MENTIONABLE: "{subject} can't be mentioned by everyone. Only members with {perms} can make it the ping role.",
 }
 
 def issue_text(check: PermCheck, lang: dict[str, str] | None = None) -> str:

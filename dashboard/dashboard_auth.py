@@ -9,29 +9,69 @@ from .registry import DashCtx
 from cogs.utils import get_lang
 from translations import TRANSLATIONS
 
+# Kürzere Tokens sperren die Dashboard-API ganz (der Token ist der einzige Schlüssel, siehe unten)
+MIN_TOKEN_LENGTH = 32
 RATE_LIMIT_WINDOW_SECONDS = 10
 RATE_LIMIT_MAX_REQUESTS = 60
+
+# Schreibende Aktionen enger: Sie lösen Discord-Aufrufe aus, und jede abgelehnte Antwort (401/403/429) zählt
+# Discord gegen die IP des Bots — ab 10.000 in 10 Minuten sperrt Cloudflare die IP für alle Server (die IP teilt
+# sich der Bot mit dem Dashboard). Pro User, nicht pro Server: Ein Konto kann beliebig viele eigene Server anlegen.
+WRITE_LIMIT_WINDOW_SECONDS = 60
+WRITE_LIMIT_MAX_REQUESTS = 30
+
+# Nur lesende Aktionen als "modul/aktion" (dazu alle "list-…" und "get-…"). Mit Modul, weil derselbe Name je nach
+# Modul lesen oder schreiben kann (stream_alerts/schedule liest, embeds/schedule plant). Alles andere zählt als
+# schreibend — eine neue Aktion ist damit von selbst eng begrenzt, bis sie hier eingetragen wird.
+READ_ACTIONS = frozenset({
+    "auto_roles/get", "automod/status", "automod/shield-whitelist", "embeds/list", "giveaways/list",
+    "guild/channels", "guild/emojis", "guild/health-issues", "guild/info", "guild/overview", "guild/roles",
+    "leveling/leaderboard", "stream_alerts/list", "stream_alerts/schedule", "stream_alerts/schedule-custom-image",
+})
+
 _PURGE_THRESHOLD = 1000
 _request_log: dict[int, deque[float]] = {}
+_write_log: dict[int, deque[float]] = {}
 
-def _check_rate_limit(user_id: int) -> int | None:
+def is_read_action(module: str, action: str) -> bool:
+    return f"{module}/{action}" in READ_ACTIONS or action.startswith(("list-", "get-"))
+
+def _check_rate_limit(user_id: int, *, request_log: dict[int, deque[float]] = _request_log,
+                      window: float = RATE_LIMIT_WINDOW_SECONDS, max_requests: int = RATE_LIMIT_MAX_REQUESTS) -> int | None:
     """None = erlaubt, sonst Sekunden bis wieder Platz im Fenster ist."""
     now = time.monotonic()
-    window_start = now - RATE_LIMIT_WINDOW_SECONDS
+    window_start = now - window
 
-    if len(_request_log) > _PURGE_THRESHOLD:
-        for uid in [u for u, q in _request_log.items() if not q or q[-1] < window_start]:
-            del _request_log[uid]
+    if len(request_log) > _PURGE_THRESHOLD:
+        for uid in [u for u, q in request_log.items() if not q or q[-1] < window_start]:
+            del request_log[uid]
 
-    log = _request_log.setdefault(user_id, deque())
+    log = request_log.setdefault(user_id, deque())
     while log and log[0] < window_start:
         log.popleft()
 
-    if len(log) >= RATE_LIMIT_MAX_REQUESTS:
-        return max(1, math.ceil(log[0] + RATE_LIMIT_WINDOW_SECONDS - now))
+    if len(log) >= max_requests:
+        return max(1, math.ceil(log[0] + window - now))
 
     log.append(now)
     return None
+
+def _is_write_request(request: web.Request) -> bool:
+    """Modul-Aktion nach Name; /api/dashboard/settings (ohne action) schreibt immer."""
+    action = request.match_info.get("action")
+    return action is None or not is_read_action(request.match_info["module"], action)
+
+def _rate_limited(retry_after: int) -> web.Response:
+    return web.json_response(
+        {"ok": False, "error": "rate_limited", "retry_after": retry_after},
+        status=429,
+        headers={"Retry-After": str(retry_after)},
+    )
+
+def _is_snowflake(value) -> bool:
+    """Discord-ID als String: nur ASCII-Ziffern, höchstens 20 (64 Bit), nicht 0."""
+    return (isinstance(value, str) and value.isascii() and value.isdigit()
+            and len(value) <= 20 and int(value) > 0)
 
 @web.middleware
 async def dashboard_auth_middleware(request: web.Request, handler):
@@ -42,7 +82,7 @@ async def dashboard_auth_middleware(request: web.Request, handler):
         return await handler(request)
 
     expected = request.app["dashboard_token"]
-    if not expected:
+    if not expected or len(expected) < MIN_TOKEN_LENGTH:
         return web.json_response({"ok": False, "error": "dashboard_disabled"}, status=503)
 
     auth_header = request.headers.get("Authorization", "")
@@ -63,25 +103,25 @@ async def dashboard_auth_middleware(request: web.Request, handler):
     if not isinstance(body, dict):
         return web.json_response({"ok": False, "error": "invalid_request"}, status=400)
 
-    try:
-        guild_id = int(body["guild_id"])
-    except (KeyError, TypeError, ValueError):
+    # Nur ASCII-Ziffern wie beim User: int() nähme auch " 123", "+123", "1_23" oder andere Schriften an
+    raw_guild_id = body.get("guild_id")
+    if not _is_snowflake(raw_guild_id):
         return web.json_response({"ok": False, "error": "invalid_request"}, status=400)
-    if guild_id <= 0:
-        return web.json_response({"ok": False, "error": "invalid_request"}, status=400)
+    guild_id = int(raw_guild_id)
 
+    # Dem Dashboard wird als Backend vertraut: Den Login hat es per Discord-OAuth geprüft, hier zählt
+    # nur der Token. Die Rechte des Nutzers prüft resolve_actor trotzdem bei jeder Anfrage selbst nach.
     raw_user_id = body.get("acting_user_id")
-    if not isinstance(raw_user_id, str) or not (raw_user_id.isascii() and raw_user_id.isdigit()):
+    if not _is_snowflake(raw_user_id):
         return web.json_response({"ok": False, "error": "missing_user"}, status=401)
     user_id = int(raw_user_id)
 
     retry_after = _check_rate_limit(user_id)
+    if retry_after is None and _is_write_request(request):
+        retry_after = _check_rate_limit(user_id, request_log=_write_log, window=WRITE_LIMIT_WINDOW_SECONDS,
+                                        max_requests=WRITE_LIMIT_MAX_REQUESTS)
     if retry_after is not None:
-        return web.json_response(
-            {"ok": False, "error": "rate_limited", "retry_after": retry_after},
-            status=429,
-            headers={"Retry-After": str(retry_after)},
-        )
+        return _rate_limited(retry_after)
 
     try:
         resolved = await resolve_actor(user_id, guild_id)

@@ -1,8 +1,9 @@
-"""Texte bei Reaction Roles in Discord (cogs/reaction_roles.py): Fehlermeldungen mit Emoji aus emojis.py, Modus und Liste in der Serversprache."""
+"""Texte bei Reaction Roles in Discord (cogs/reaction_roles.py, systems/reaction_role_*.py): Fehlermeldungen mit Emoji aus emojis.py, Modus und Liste in der Serversprache."""
 import types
 
-from cogs.reaction_roles import _limit_text, _panel_gone_text, _role_issue
 from emojis import NexusEmojis
+from systems.reaction_role_panel import _limit_text
+from systems.reaction_role_ui import _panel_gone_text, _role_issue
 from tests.conftest import t
 from translations import TRANSLATIONS
 
@@ -53,7 +54,7 @@ async def test_liste_in_serversprache(bot, guild):
 
 
 async def test_bearbeiten_zeigt_modus_in_serversprache(bot, guild):
-    from cogs.reaction_roles import PanelEditView, PanelEntrySelectView
+    from systems.reaction_role_ui import PanelEditView, PanelEntrySelectView
 
     message = await _panel_mit_zwei_rollen(guild)
     lang = TRANSLATIONS["es"]
@@ -69,7 +70,7 @@ async def test_bearbeiten_zeigt_modus_in_serversprache(bot, guild):
 
 
 async def test_bestaetigung_nach_dem_hinzufuegen_mit_modus_in_serversprache(bot, guild):
-    from cogs.reaction_roles import ModeSelectView
+    from systems.reaction_role_ui import ModeSelectView
     from tests.fakes import FakeInteraction
 
     channel = guild.add_text_channel("rollen")

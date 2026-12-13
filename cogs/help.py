@@ -115,11 +115,11 @@ MODULE_INFO = {
         "emoji": NexusEmojis.Modules.TICKET,
         "name_key": "help_mod_tickets",
         "commands": {
-            "add_category":     "help_cmd_add_category",
-            "edit_category":    "help_cmd_edit_category",
-            "ticket_panel":     "help_cmd_ticket_panel",
-            "force_close":      "help_cmd_force_close",
-            "ticket_settings":  "help_cmd_ticket_settings",
+            "ticket category-add":  "help_cmd_add_category",
+            "ticket category-edit": "help_cmd_edit_category",
+            "ticket panel":         "help_cmd_ticket_panel",
+            "ticket settings":      "help_cmd_ticket_settings",
+            "force_close":          "help_cmd_force_close",
         }
     },
     "Giveaways": {

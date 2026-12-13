@@ -8,6 +8,11 @@ from database import db_embeds, db_settings
 
 log = logging.getLogger(__name__)
 
+# Abgelehnte Anfragen (401/403/429) zählt Discord gegen die IP des Bots — ab 10.000 in 10 Minuten ist sie für alle
+# Server gesperrt. Ein Embed hat bis zu db_embeds.MAX_TRACKED_POSTS Posts: Hat Nexus dort keinen Zugriff mehr, würde
+# jede Bearbeitung so viele 403 auslösen. Deshalb vorher prüfen und nach wenigen 403 den Rest auslassen.
+MAX_FORBIDDEN_PER_REFRESH = 2
+
 
 def build_embed(title: str | None, description: str, color: int | None) -> discord.Embed:
     embed = discord.Embed(title=title or None, description=description, color=color)
@@ -43,8 +48,12 @@ async def refresh_posts(bot: discord.Client, guild_id: int, embed_data: dict) ->
     embed = build_embed(embed_data["title"], embed_data["description"], color)
     guild = bot.get_guild(guild_id)
     dead: list[int] = []
+    forbidden = 0
 
     for post in posts:
+        if forbidden >= MAX_FORBIDDEN_PER_REFRESH:
+            result.failed += 1
+            continue
         channel = guild.get_channel_or_thread(post["channel_id"]) if guild else None
         if channel is None:
             try:
@@ -53,9 +62,14 @@ async def refresh_posts(bot: discord.Client, guild_id: int, embed_data: dict) ->
                 dead.append(post["id"])
                 result.removed += 1
                 continue
-            except discord.HTTPException:
+            except discord.HTTPException as e:
+                if isinstance(e, discord.Forbidden):
+                    forbidden += 1
                 result.failed += 1
                 continue
+        elif not channel.permissions_for(channel.guild.me).view_channel:
+            result.failed += 1   # ohne Zugriff gar nicht erst versuchen
+            continue
         try:
             await channel.get_partial_message(post["message_id"]).edit(embed=embed)
             result.updated += 1
@@ -64,6 +78,8 @@ async def refresh_posts(bot: discord.Client, guild_id: int, embed_data: dict) ->
             result.removed += 1
         except discord.HTTPException as e:
             log.warning("Konnte Embed-Nachricht %s nicht aktualisieren: %s", post["message_id"], e)
+            if isinstance(e, discord.Forbidden):
+                forbidden += 1
             result.failed += 1
 
     await db_embeds.delete_posts(dead)

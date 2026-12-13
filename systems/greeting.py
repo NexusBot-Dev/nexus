@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import discord
 
 from database import db_settings
+from systems.hierarchy import OK, PermCheck, actor_can_use_channel
 from systems.premium import is_premium
 
 TITLE_MAX = 256
@@ -81,3 +82,22 @@ async def build(
         embed.set_image(url=image)
     embed.set_footer(text=footer)
     return {"content": ping.mention if ping else None, "embed": embed, "allowed_mentions": mentions}
+
+
+# Wo Nexus die Begrüßung postet (wie cogs/welcome.py, cogs/boosts.py, cogs/goodbye.py): Boosts ohne eigenen Channel
+# im Willkommens-Channel
+_CHANNEL_KEYS = {"welcome": ("welcome_channel_id",), "boost": ("boost_channel_id", "welcome_channel_id"),
+                 "goodbye": ("goodbye_channel_id",)}
+
+
+async def greeting_channel(guild: discord.Guild, kind: str) -> discord.abc.GuildChannel | None:
+    settings = await db_settings.get_guild(guild.id) or {}
+    channel_id = next((settings[key] for key in _CHANNEL_KEYS[kind] if settings.get(key)), None)
+    return guild.get_channel(channel_id) if channel_id else None
+
+
+async def can_change_greeting(guild: discord.Guild, actor: discord.Member, kind: str) -> PermCheck:
+    """Text und Aussehen einer Begrüßung ändern: Nexus postet sie in deren Channel — wie bei Embeds nur, wer dort
+    selbst schreiben darf. Sonst ließe sich z. B. in #willkommen ein Text mit einem Phishing-Link setzen."""
+    channel = await greeting_channel(guild, kind)
+    return actor_can_use_channel(actor, channel, "send_messages") if channel is not None else OK

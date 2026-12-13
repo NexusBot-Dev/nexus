@@ -16,8 +16,8 @@ def testphase(monkeypatch):
     monkeypatch.setattr(automod_rules, "RELEASED", False)
 
 
-def als_dev_server(monkeypatch, guild):
-    monkeypatch.setattr(automod_rules, "DEV_GUILD_ID", guild.id)
+def als_dev_server(override_settings, guild):
+    override_settings(dev_guild_id=guild.id)
 
 
 async def test_normaler_server_nur_die_bisherigen_regeln(dash, guild):
@@ -43,8 +43,8 @@ async def test_vorhandene_neue_regel_ausschalten_geht_einschalten_nicht(dash, gu
     assert rule.enabled is False
 
 
-async def test_dev_server_hat_alles(dash, guild, monkeypatch):
-    als_dev_server(monkeypatch, guild)
+async def test_dev_server_hat_alles(dash, guild, override_settings):
+    als_dev_server(override_settings, guild)
     assert (await dash.ok("automod", "status"))["v2"] is True
     await dash.ok("automod", "toggle-rule", {"rule_key": "presets"})
     await dash.ok("automod", "toggle-rule", {"rule_key": "links"})

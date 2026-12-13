@@ -1,7 +1,7 @@
 import logging
 import aiohttp
 import discord
-from config import BOTBOARD_TOKEN
+from config import settings
 
 log = logging.getLogger(__name__)
 
@@ -18,7 +18,7 @@ async def post_commands_to_botboard(bot: discord.Client):
 
     url = f"https://www.botboard.gg/api/v1/bots/{bot.user.id}/stats"
     headers = {
-        "Authorization": f"{BOTBOARD_TOKEN}",
+        "Authorization": f"{settings().botboard_token}",
         "Content-Type": "application/json",
     }
     try:

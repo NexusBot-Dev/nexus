@@ -6,7 +6,7 @@ from pathlib import Path
 from discord import app_commands
 from discord.ext import commands
 from database import init_pool, close_pool
-from config import DISCORD_TOKEN, DEV_GUILD_ID, SUPPORT_GUILD_ID, NEXUS_COLOR, INVITE_URL, NEXUS_FOOTER, APPLICATION_ID, SUPPORT_INVITE_URL
+from config import settings, NEXUS_COLOR, INVITE_URL, NEXUS_FOOTER, APPLICATION_ID, SUPPORT_INVITE_URL
 from translations import TRANSLATIONS, LOCALE_MAP, COMMAND_LOCALES
 from datetime import datetime, UTC
 from cachetools import TTLCache
@@ -17,6 +17,12 @@ from systems.ui import error_msg
 from systems.command_sync import retry_sync, sync_targets
 
 DNS_CACHE_SECONDS = 300
+
+# Standard für jede Nachricht ohne eigene allowed_mentions: User dürfen gepingt werden, @everyone/@here und Rollen
+# nicht. Wo Rollen pingen sollen (Ping-Rolle der Stream-Alerts, Support-Rollen im Ticket), steht es ausdrücklich
+# am Aufruf — das überschreibt diesen Standard. Sicherheitsnetz, falls Text von Nutzern, Streamern oder Admins
+# einmal in `content` landet, ohne dass jemand an allowed_mentions gedacht hat.
+DEFAULT_ALLOWED_MENTIONS = discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=True)
 
 log = logging.getLogger(__name__)
 logging.basicConfig(
@@ -82,9 +88,10 @@ class Nexus(commands.AutoShardedBot):
             chunk_guilds_at_startup=False,
             application_id=APPLICATION_ID,
             tree_cls=NexusTree,
+            allowed_mentions=DEFAULT_ALLOWED_MENTIONS,
         )
-        self.dev_guild = discord.Object(id=DEV_GUILD_ID)
-        self.support_guild = discord.Object(id=SUPPORT_GUILD_ID)
+        self.dev_guild = discord.Object(id=settings().dev_guild_id)
+        self.support_guild = discord.Object(id=settings().support_guild_id)
         self._initial_sync_done = False
         self._upload_task: asyncio.Task | None = None
         self._sync_retry_task: asyncio.Task | None = None
@@ -277,6 +284,7 @@ class Nexus(commands.AutoShardedBot):
 
 # Nur beim Start als Skript (python bot.py) — so lässt sich bot.py in Tests importieren, ohne zu starten
 if __name__ == "__main__":
+    config = settings()   # als Erstes: fehlen Secrets oder Umgebungswerte, bricht der Start mit einer Sammelmeldung ab
     bot = Nexus()
     # log_handler=None: Logging ist oben per basicConfig eingerichtet — sonst stünde jede discord.py-Meldung doppelt im Log
-    bot.run(DISCORD_TOKEN, log_handler=None)
+    bot.run(config.discord_token, log_handler=None)

@@ -19,7 +19,7 @@ from datetime import timedelta
 import discord
 from cachetools import TTLCache
 
-from config import DEV_GUILD_ID
+from config import settings
 from database import db_automod
 
 log = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ V2_KINDS = frozenset({"presets", "names", "links"})
 
 
 def v2_available(guild_id: int) -> bool:
-    return RELEASED or guild_id == DEV_GUILD_ID
+    return RELEASED or guild_id == settings().dev_guild_id
 
 
 def require_v2(guild_id: int) -> None:

@@ -6,7 +6,7 @@ bietet direkt den Kauf-Button an und über „Mehr Infos“ die volle /premium-�
 import asyncio
 import logging
 import discord
-from config import NEXUS_FOOTER, PREMIUM_SKU_ID
+from config import NEXUS_FOOTER, settings
 from database import db_limits, db_settings
 from emojis import NexusEmojis
 from systems.premium import PremiumInfo, get_premium_info
@@ -19,6 +19,7 @@ PERK_LIMITS = (
     ("saved_embeds",          "premium_perk_embeds",         "{emoji} Saved embeds",      "📋"),
     ("ticket_categories",     "premium_perk_tickets",        "{emoji} Ticket categories", NexusEmojis.Modules.TICKET),
     ("ticket_forms",          "premium_perk_ticket_forms",   "{emoji} Ticket forms",      "📝"),
+    ("ticket_panels",         "premium_perk_ticket_panels",  "{emoji} Ticket panels",     "🧩"),
     ("welcome_messages",      "premium_perk_welcome",        "{emoji} Welcome messages",  "👋"),
     ("boost_messages",        "premium_perk_boosts",         "{emoji} Boost messages",    NexusEmojis.Modules.BOOST),
     ("stream_alerts_twitch",  "premium_perk_alerts_twitch",  "{emoji} Twitch alerts",     NexusEmojis.Integrations.TWITCH),
@@ -120,13 +121,13 @@ async def build_overview(guild_id: int, lang: dict) -> tuple[discord.Embed, bool
 
 def buy_button() -> discord.ui.Button:
     """Premium-Button: Label und Icon bestimmt Discord, ein Klick öffnet den Kauf-Dialog."""
-    return discord.ui.Button(sku_id=PREMIUM_SKU_ID)
+    return discord.ui.Button(sku_id=settings().premium_sku_id)
 
 
 def _sku_rejected(error: discord.HTTPException) -> bool:
     """SKU nicht veröffentlicht oder ID falsch: Discord lehnt die Nachricht mit dem Button ab."""
     if error.code == 50035:
-        log.warning("Premium-Kauf-Button nicht möglich (SKU %s): %s", PREMIUM_SKU_ID, error)
+        log.warning("Premium-Kauf-Button nicht möglich (SKU %s): %s", settings().premium_sku_id, error)
         return True
     return False
 

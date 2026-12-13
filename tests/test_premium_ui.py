@@ -4,7 +4,7 @@ import types
 import discord
 
 from cogs.embeds import EmbedHubView
-from config import PREMIUM_SKU_ID
+from config import settings
 from emojis import NexusEmojis
 from systems import premium_ui
 from tests.conftest import query, set_premium, t
@@ -19,7 +19,7 @@ def buttons(view) -> list:
 
 
 def has_buy_button(view) -> bool:
-    return any(b.sku_id == PREMIUM_SKU_ID for b in buttons(view))
+    return any(b.sku_id == settings().premium_sku_id for b in buttons(view))
 
 
 async def click_schedule(guild, **kwargs) -> FakeInteraction:
@@ -106,7 +106,7 @@ def upsell_of(interaction) -> discord.Embed:
 
 
 async def test_reaction_roles_unique_modus(guild, bot):
-    from cogs.reaction_roles import ModeSelectView
+    from systems.reaction_role_ui import ModeSelectView
     interaction = FakeInteraction(guild)
     view = ModeSelectView(bot, guild.admin.id, None, None, None, "🎮", LANG, has_premium=False)
     await view.unique_btn.callback(interaction)
@@ -134,12 +134,12 @@ async def test_ticket_kategorien_limit(guild, bot):
     for i in range(2):   # Free-Limit 2
         await query("INSERT INTO ticket_categories (guild_id, name, category_channel_id) VALUES (%s, %s, 1)", guild.id, f"Kat {i}")
     interaction = FakeInteraction(guild)
-    await Tickets.add_category.callback(cog, interaction)
+    await Tickets.category_add.callback(cog, interaction)
     assert upsell_of(interaction).description == t("premium_upsell_ticket_limit_desc", limit=2, max=10)
 
     await set_premium(guild)
     interaction = FakeInteraction(guild)
-    await Tickets.add_category.callback(cog, interaction)
+    await Tickets.category_add.callback(cog, interaction)
     assert len(interaction.modals) == 1   # mit Premium noch Platz
 
 

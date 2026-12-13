@@ -1,7 +1,7 @@
 import aiohttp
 import logging
 import discord
-from config import TOPGG_TOKEN
+from config import settings
 from translations import COMMAND_LOCALES
 
 log = logging.getLogger(__name__)
@@ -30,7 +30,7 @@ def prepare_command_payload(item: dict) -> dict:
 async def _topgg_request(method: str, url: str, json_data: dict | list):
     """Zentrale Helfer-Funktion für alle Top.gg API-Calls."""
     headers = {
-        "Authorization": f"Bearer {TOPGG_TOKEN}",
+        "Authorization": f"Bearer {settings().topgg_token}",
         "Content-Type": "application/json"
     }
 

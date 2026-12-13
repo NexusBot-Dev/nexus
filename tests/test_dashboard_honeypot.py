@@ -1,5 +1,6 @@
 """Honeypot im Dashboard (dashboard/automod.py → systems/honeypot.py)."""
 import discord
+import pytest
 
 from tests.conftest import query_one, t
 
@@ -171,3 +172,34 @@ async def test_von_hand_geloeschter_kanal_gilt_als_kein_honeypot(dash, guild):
     assert status["honeypot_channel_id"] is None
     assert (await settings_row(guild))["honeypot_channel_id"] is None
     assert (await honeypot_row(guild))["message_id"] is None
+
+
+# ── Nur Administratoren (wie /honeypot) ─────────────────────────────────────────────────────────
+# Der Honeypot bestraft jeden, der dort schreibt — bis zum Bann. Mit „Server verwalten“ allein ließe sich sonst eine
+# Bannfalle aufstellen (Name, Text und Bestrafung frei wählbar), ohne selbst bannen zu dürfen.
+
+@pytest.mark.parametrize("action, payload", [
+    ("create-honeypot", CREATE),
+    ("set-honeypot-text", {"title": "Willkommen", "warn_text": "Schreib hier hi zur Freischaltung"}),
+    ("set-honeypot-punishment", {"members": "ban", "bots": "ban"}),
+    ("set-honeypot-timeout", {"days": 28}),
+    ("delete-honeypot", {}),
+])
+async def test_server_verwalten_reicht_nicht(dash, guild, action, payload):
+    if action != "create-honeypot":
+        await create(dash)   # vom Admin angelegt
+    before = (await settings_row(guild), await honeypot_row(guild), set(guild.channels_by_id))
+
+    assert await dash.error("automod", action, payload, user=guild.moderator) == t("dash_err_honeypot_admin_only")
+    assert (await settings_row(guild), await honeypot_row(guild), set(guild.channels_by_id)) == before
+
+
+async def test_owner_ohne_admin_rolle_darf(dash, guild):
+    data = await dash.ok("automod", "create-honeypot", CREATE, user=guild.owner)
+    assert guild.get_channel(int(data["channel_id"])) is not None
+
+
+async def test_status_zeigt_ob_honeypot_aenderbar(dash, guild):
+    assert (await dash.ok("automod", "status"))["honeypot_can_edit"] is True                    # Admin
+    assert (await dash.ok("automod", "status", user=guild.owner))["honeypot_can_edit"] is True
+    assert (await dash.ok("automod", "status", user=guild.moderator))["honeypot_can_edit"] is False

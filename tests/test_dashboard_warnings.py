@@ -166,10 +166,16 @@ async def test_liste_unter_obergrenze_nicht_abgeschnitten(dash, guild, monkeypat
 
 
 async def test_liste_rechte_flags(dash, guild, mod_with_moderate):
-    data = await dash.ok("moderation", "list-warnings", user=guild.moderator)
-    assert (data["can_remove"], data["can_clear"]) == (False, False)
     data = await dash.ok("moderation", "list-warnings", user=mod_with_moderate)
     assert (data["can_remove"], data["can_clear"]) == (True, False)
+    data = await dash.ok("moderation", "list-warnings")
+    assert (data["can_remove"], data["can_clear"]) == (True, True)
+
+
+async def test_liste_nur_wer_mitglieder_moderieren_darf(dash, guild):
+    """Wie /warnings: Gründe und Moderatoren sieht nicht jeder mit „Server verwalten“."""
+    await warn(guild, guild.member.id, reason="Beleidigung im Support")
+    assert await dash.error("moderation", "list-warnings", user=guild.moderator) == t("dash_err_warn_no_perm_view")
 
 
 # ── Entfernen ─────────────────────────────────────────────────────────────────────────────────────

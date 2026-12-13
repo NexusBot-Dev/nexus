@@ -1,4 +1,4 @@
-from .registry import register_action, DashCtx, DashboardError, InvalidRequest
+from .registry import register_action, DashCtx, DashboardError, InvalidRequest, RenderedError
 from .health import plain_mentions
 from database import db_auto_roles
 from systems import auto_roles
@@ -43,7 +43,7 @@ async def set_auto_roles(ctx: DashCtx) -> dict:
     # Im Dashboard kommt jede Rolle einzeln dazu: eine abgelehnte Rolle lehnt die Änderung ab (mit Grund)
     _valid, issues = auto_roles.split_new_roles(guild, ctx.actor, roles, stored)
     if issues:
-        raise ValueError(plain_mentions(guild, issue_text(issues[0], ctx.lang)))
+        raise RenderedError(plain_mentions(guild, issue_text(issues[0], ctx.lang), viewer=ctx.actor, lang=ctx.lang))
 
     await db_auto_roles.set_role_ids(ctx.guild_id, target, ids)
     return {"target": target, "role_ids": [str(rid) for rid in ids]}

@@ -3,7 +3,7 @@ import logging
 import math
 import time
 import config
-import database.database as db
+from database.query import fetch_value
 import discord
 from datetime import datetime, UTC
 from discord.ext import commands, tasks
@@ -32,12 +32,8 @@ def _to_epoch(value) -> int:
 
 async def _check_db() -> bool:
     """True if the database answers a trivial query within the timeout."""
-    async def _ping():
-        async with db.pool.acquire() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute("SELECT 1")
     try:
-        await asyncio.wait_for(_ping(), timeout=DB_TIMEOUT_SECONDS)
+        await asyncio.wait_for(fetch_value("SELECT 1"), timeout=DB_TIMEOUT_SECONDS)
         return True
     except Exception:
         log.warning("[STATUS] Database check failed.", exc_info=True)

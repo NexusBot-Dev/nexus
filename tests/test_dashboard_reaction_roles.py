@@ -1,4 +1,4 @@
-"""Reaction Roles im Dashboard (dashboard/reaction_roles.py → cogs/reaction_roles.py, db_reaction_roles)."""
+"""Reaction Roles im Dashboard (dashboard/reaction_roles.py → systems/reaction_role_panel.py, db_reaction_roles)."""
 import pytest
 
 from tests.conftest import query, query_one, run, set_premium, t
@@ -135,6 +135,22 @@ async def test_hoechstens_20_rollen_pro_reaktions_panel(dash, rr):
     assert error == t("dash_err_rr_entry_limit", cap=20)
 
 
+async def test_hoechstens_25_rollen_pro_dropdown_panel(dash, rr):
+    """Das Select-Menü fasst 25 Optionen — mehr als die 20 Reaktionen eines Reaktions-Panels."""
+    await set_premium(rr)
+    panel = await create_panel(dash, rr, display_mode="dropdown")
+    emojis = [chr(0x1F600 + i) for i in range(26)]
+    roles = [rr.add_role(f"R{i}", 1) for i in range(26)]
+    for role, emoji in zip(roles[:25], emojis[:25]):
+        await add_entry(dash, rr, panel, role, emoji)
+    error = await dash.error(RR, "add-entry", {"channel_id": panel["channel_id"], "message_id": panel["message_id"],
+                                               "role_id": str(roles[25].id), "emoji": emojis[25]})
+    assert error == t("dash_err_rr_entry_limit", cap=25)
+    assert len(await entries_in_db(rr)) == 25
+    [msg] = (await dash.ok(RR, "list-messages"))["messages"]
+    assert msg["max_entries"] == 25
+
+
 async def test_unique_modus_nur_mit_premium(dash, rr):
     panel = await create_panel(dash, rr)
     group = await dash.ok(RR, "create-group", {"name": "Farben"})
@@ -173,8 +189,9 @@ async def test_zuordnen_an_unbekannte_nachricht(dash, rr):
     error = await dash.error(RR, "add-entry", {"channel_id": str(rr.channel.id), "message_id": str(fremd.id),
                                                "role_id": str(rr.blau.id), "emoji": "🔵"})
     assert error == t("dash_err_rr_unknown_message")
+    # Unbekannte ID: Nexus fragt Discord gar nicht erst (Panels stehen in der DB)
     assert await dash.error(RR, "add-entry", {"channel_id": str(rr.channel.id), "message_id": "999",
-                                              "role_id": str(rr.blau.id), "emoji": "🔵"}) == t("dash_err_message_not_found")
+                                              "role_id": str(rr.blau.id), "emoji": "🔵"}) == t("dash_err_rr_unknown_message")
 
 
 async def test_dropdown_panel_bekommt_button_statt_reaktion(dash, rr):

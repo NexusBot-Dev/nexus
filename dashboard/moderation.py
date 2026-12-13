@@ -27,6 +27,12 @@ async def ensure_members_cached(guild: discord.Guild) -> None:
 @register_action("moderation", "list-bans")
 async def list_bans(ctx: DashCtx) -> dict:
     guild = ctx.guild
+    # Die Bannliste sieht in Discord nur, wer bannen darf — „Server verwalten“ allein reicht nicht
+    if not ctx.actor.guild_permissions.ban_members:
+        raise DashboardError("dash_err_mod_actor_no_ban")
+    # Vorher prüfen statt Discords 403 abzuwarten: Abgelehnte Anfragen zählen gegen die IP des Bots
+    if not guild.me.guild_permissions.ban_members:
+        raise DashboardError("dash_err_mod_bot_no_ban")
     bans = []
     async for entry in guild.bans(limit=200):
         bans.append({
@@ -63,6 +69,8 @@ async def unban(ctx: DashCtx) -> dict:
     # hier reicht die reine Discord-Berechtigung des Dashboard-Nutzers.
     if not actor.guild_permissions.ban_members:
         raise DashboardError("dash_err_mod_actor_no_ban")
+    if not guild.me.guild_permissions.ban_members:
+        raise DashboardError("dash_err_mod_bot_no_ban")
 
     user = discord.Object(id=int(user_id))
     try:
@@ -157,6 +165,8 @@ async def _resolve_user(guild: discord.Guild, user_id: int, fetched: dict | None
 @register_action("moderation", "list-warnings")
 async def list_warnings(ctx: DashCtx) -> dict:
     guild, actor = ctx.guild, ctx.actor
+    if not actor.guild_permissions.moderate_members:   # wie /warnings
+        raise DashboardError("dash_err_warn_no_perm_view")
     await ensure_members_cached(guild)
     rows = await db_warnings.get_guild_warnings(guild.id)
 

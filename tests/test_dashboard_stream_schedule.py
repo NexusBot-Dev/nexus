@@ -241,3 +241,38 @@ def test_eigenes_meldungen_in_allen_sprachen():
                  lang["dash_err_sched_image_too_large"].format(mb=2), lang["dash_err_sched_image_too_many_pixels"],
                  lang["dash_err_sched_image_not_an_image"]]
         assert all(texts) and "{" not in "".join(texts), code
+
+
+# ── Rechte des Users: Nexus legt Server-Events mit Text und Bild an ──────────────────────────────
+
+async def test_streamplan_nur_mit_events_erstellen(dash, guild, twitch):
+    from systems.hierarchy import perm_label
+    twitch.plan("tw-1", segment("a", SOON))
+    mc_id = await follow(guild, sync=False)
+    guild.mod_role.permissions.update(view_channel=True, send_messages=True)
+    no_events = t("perm_issue_actor_missing_perms", perms=f"`{perm_label('create_events')}`")
+    toggle = {"monitored_channel_id": str(mc_id), "enabled": True}
+
+    assert await dash.error(SA, "schedule-toggle", toggle, user=guild.moderator) == no_events
+    assert await dash.error(SA, "schedule-image", {"monitored_channel_id": str(mc_id), "source": "offline"},
+                            user=guild.moderator) == no_events
+    assert await dash.error(SA, "schedule-custom", {"monitored_channel_id": str(mc_id), "text": "evil.example"},
+                            user=guild.moderator) == no_events
+    assert guild.events_by_id == {}
+
+    guild.mod_role.permissions.update(create_events=True)
+    [entry] = (await dash.ok(SA, "schedule-toggle", toggle, user=guild.moderator))["entries"]
+    assert (entry["enabled"], entry["events"]) == (True, 1)
+
+
+async def test_streamplan_slash_nur_mit_events_erstellen(guild):
+    import types
+    from cogs.stream_alerts import _deny_events
+    from tests.fakes import FakeInteraction
+    from translations import TRANSLATIONS
+    interaction = FakeInteraction(guild)
+    interaction.user, interaction.client = guild.moderator, types.SimpleNamespace(user=guild.me)
+    assert await _deny_events(interaction, TRANSLATIONS["de"]) is True
+    assert interaction.sent[-1]["content"].endswith(t("perm_issue_actor_missing_perms", perms="`Create Events`"))
+    interaction.user = guild.admin
+    assert await _deny_events(interaction, TRANSLATIONS["de"]) is False

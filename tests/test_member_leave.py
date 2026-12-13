@@ -13,7 +13,7 @@ import pytest
 from cogs import shield
 from cogs.goodbye import Goodbye
 from cogs.owner_tools import OwnerTools, cleanup_preview, format_cleanup_report, run_cleanup
-from config import OWNER_ID
+from config import settings
 from database import db_automod, db_giveaways, db_levels, db_settings, db_warnings
 from systems import member_data
 from tests.conftest import add_guild, query, run, t
@@ -255,7 +255,7 @@ async def test_markdown_im_servernamen(bot):
 
 def owner_interaction(guild):
     inter = FakeInteraction(guild)
-    inter.user = types.SimpleNamespace(id=OWNER_ID)
+    inter.user = types.SimpleNamespace(id=settings().owner_id)
     return inter
 
 

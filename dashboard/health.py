@@ -12,16 +12,24 @@ _CHANNEL_MENTION = re.compile(r"<#(\d+)>")
 _ISSUE_KEY = re.compile(r"^[0-9a-f]{32}$")
 
 
-def plain_mentions(guild: discord.Guild, text: str) -> str:
+def hidden_channel_label(lang: dict[str, str]) -> str:
+    """Platzhalter statt des Namens eines Kanals, den der eingeloggte User nicht sehen darf."""
+    return lang.get("dash_hidden_channel", "(hidden channel)")
+
+
+def plain_mentions(guild: discord.Guild, text: str, *, viewer: discord.Member, lang: dict[str, str]) -> str:
     """Discord-Mentions (<@&id>, <#id>) sind im Browser nur Rohtext —
-    fürs Dashboard in lesbare Namen umwandeln."""
+    fürs Dashboard in lesbare Namen umwandeln. Kanäle, die `viewer` in Discord nicht sehen darf,
+    bekommen den Platzhalter: Sonst verriete z. B. eine Fehlermeldung den Namen von #mod-intern."""
     def role(m):
         r = guild.get_role(int(m[1]))
         return f"@{r.name}" if r else "@deleted-role"
 
     def channel(m):
         c = guild.get_channel(int(m[1]))
-        return f"#{c.name}" if c else "#deleted-channel"
+        if c is None:
+            return "#deleted-channel"
+        return f"#{c.name}" if c.permissions_for(viewer).view_channel else f"#{hidden_channel_label(lang)}"
 
     return _CHANNEL_MENTION.sub(channel, _ROLE_MENTION.sub(role, text))
 
@@ -48,7 +56,7 @@ async def _issues_response(ctx: DashCtx) -> dict:
                 "key": key,
                 "section": i.section,
                 "severity": i.severity,
-                "text": plain_mentions(guild, i.text),
+                "text": plain_mentions(guild, i.text, viewer=ctx.actor, lang=ctx.lang),
                 "dismissed": key in dismissed,
             }
             for key, i in keyed

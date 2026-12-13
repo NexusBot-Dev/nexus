@@ -13,10 +13,10 @@ Async-Tests brauchen kein Plugin: Jede `async def test_...` läuft in derselben 
 DB-Pool (siehe pytest_pyfunc_call unten).
 """
 import asyncio
+import dataclasses
 import inspect
 import os
 import pathlib
-import re
 import sys
 import tempfile
 
@@ -48,11 +48,15 @@ def _secret(name: str, value: str) -> str:
     return str(path)
 
 
-_config_source = (ROOT / "config.py").read_text(encoding="utf-8")
-for _name in re.findall(r'_read_secret\(\s*"([A-Z0-9_]+)"', _config_source):
-    os.environ[_name] = _secret(_name, "placeholder")
-for _name in re.findall(r'os\.(?:environ\[|environ\.get\(|getenv\()\s*"([A-Z0-9_]+)"', _config_source):
-    os.environ.setdefault(_name, "1")
+for _env_var in ("NEXUS_COLOR", "NEXUS_FOOTER"):   # wie bisher "1" — vor dem Import, config liest sie sofort
+    os.environ.setdefault(_env_var, "1")
+
+import config  # noqa: E402  Secrets und übrige Umgebungswerte liest config erst bei settings()
+
+for _env_var, _ in config.SECRET_FILES.values():
+    os.environ[_env_var] = _secret(_env_var, f"placeholder-{_env_var}")   # je Secret ein eigener Wert: Verwechslungen fallen auf
+for _number, (_env_var, _) in enumerate(config.ENV_VARS.values(), start=1):
+    os.environ.setdefault(_env_var, str(900_000_000_000_000_000 + _number))   # je Wert eine eigene ID: Verwechslungen fallen auf
 def _kick_test_key() -> str:
     """Gültiger Public Key, damit WebhookServer beim Start keinen Fehler loggt (Kick wird hier nicht getestet)."""
     from cryptography.hazmat.primitives import serialization
@@ -88,7 +92,7 @@ FEATURE_LIMITS = {
     "boost_messages": (1, 5), "saved_embeds": (5, 100), "stream_alerts_kick": (1, 5),
     "stream_alerts_twitch": (1, 5), "stream_alerts_youtube": (1, 3), "stream_schedule_days": (7, 7),
     "stream_schedule_streamers": (1, 5), "ticket_categories": (2, 10), "welcome_messages": (1, 5),
-    "automod_escalation_steps": (1, 5), "auto_roles": (2, 5), "ticket_forms": (1, 10),
+    "automod_escalation_steps": (1, 5), "auto_roles": (2, 5), "ticket_forms": (1, 10), "ticket_panels": (1, 5),
 }
 
 # ── Eine Event-Loop für alles ─────────────────────────────────────────────────────────────────────
@@ -162,8 +166,9 @@ def _clear_caches():
     db_limits._limits_cache.clear()
     db_limits._cache_loaded_at = 0
     dashboard_auth._request_log.clear()   # Rate-Limit: sonst bremst es nach 60 Requests die Tests aus
-    if "cogs.tickets" in sys.modules:   # Pause nach dem Öffnen eines Tickets
-        sys.modules["cogs.tickets"]._last_ticket_opened.clear()
+    dashboard_auth._write_log.clear()     # dasselbe für schreibende Aktionen (30 pro Minute)
+    if "systems.ticket_open" in sys.modules:   # Pause nach dem Öffnen eines Tickets
+        sys.modules["systems.ticket_open"]._last_ticket_opened.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -171,6 +176,19 @@ def automod_v2_released(monkeypatch):
     """Die AutoMod-Tests prüfen die Funktionen selbst — die Sperre (Notbremse, RELEASED = False) prüft test_automod_v2_gate.py."""
     from systems import automod_rules
     monkeypatch.setattr(automod_rules, "RELEASED", True)
+
+
+@pytest.fixture
+def override_settings():
+    """Einzelne Werte aus config.Settings für einen Test ändern: override_settings(dev_guild_id=guild.id).
+    Danach gelten wieder die Settings von vorher."""
+    original = config.settings()
+
+    def change(**values):
+        config.use_settings(dataclasses.replace(config.settings(), **values))
+
+    yield change
+    config.use_settings(original)
 
 
 @pytest.fixture(autouse=True)

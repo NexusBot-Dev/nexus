@@ -3,11 +3,12 @@ import base64
 import binascii
 import aiomysql
 from .registry import register_action, parse_id, get_bot, DashCtx, DashboardError, InvalidRequest
+from .access import channel_name, raise_if_denied, require_channel_access
 from database import db_stream_alerts, db_stream_schedule, db_limits, db_youtube_uploads
 from systems.premium import is_premium
 from systems.platform_registry import PLATFORM_HANDLERS
 from systems.alert_dispatch import ALERT_CHANNEL_PERMS
-from systems.hierarchy import missing_perms, perm_label
+from systems.hierarchy import can_manage_events, can_set_ping_role, missing_perms, perm_label
 from systems import stream_alert_service as alert_service
 from systems import schedule_images, stream_schedule
 
@@ -73,11 +74,11 @@ async def list_alerts(ctx: DashCtx) -> dict:
                 "subscription_id": s["id"],
                 "streamer_name": s["streamer_name"],
                 "channel_id": str(s["channel_id"]),
-                "channel_name": channel.name if channel else None,
+                "channel_name": channel_name(ctx, channel),
                 "message": s.get("message"),
                 "live": bool(s["live"]),
                 "active": i < limit,
-                **({"uploads": _uploads_data(guild, uploads[s["id"]])} if platform == "youtube" else {}),
+                **({"uploads": _uploads_data(ctx, uploads[s["id"]])} if platform == "youtube" else {}),
             })
 
     # Explizit gesetzte Rollen je Scope — "all" wurde vorher nie zurückgegeben,
@@ -94,15 +95,15 @@ async def list_alerts(ctx: DashCtx) -> dict:
         "ping_roles": ping_roles,
     }
 
-def _uploads_data(guild, settings: dict) -> dict:
+def _uploads_data(ctx: DashCtx, settings: dict) -> dict:
     """Einstellungen für neue YouTube-Videos fürs Dashboard (IDs als Text wie überall)."""
-    channel = guild.get_channel(settings["channel_id"]) if settings["channel_id"] else None
+    channel = ctx.guild.get_channel(settings["channel_id"]) if settings["channel_id"] else None
     return {
         "videos": settings["videos"],
         "shorts": settings["shorts"],
         "ping": settings["ping"],
         "channel_id": str(settings["channel_id"]) if settings["channel_id"] else None,
-        "channel_name": channel.name if channel else None,
+        "channel_name": channel_name(ctx, channel),
         "message": settings["message"],
     }
 
@@ -138,13 +139,18 @@ async def set_uploads(ctx: DashCtx) -> dict:
     message = (message or "").strip() or None
     if message and len(message) > 200:
         raise DashboardError("dash_err_sa_message_too_long")
+    if channel is not None:
+        require_channel_access(ctx, channel)
+    elif switches["videos"] or switches["shorts"]:
+        if (live_channel := guild.get_channel(sub["channel_id"])) is not None:
+            require_channel_access(ctx, live_channel)
 
     await db_youtube_uploads.save_settings(
         sub["id"], **switches, channel_id=channel.id if channel else None, message=message)
     target = channel or guild.get_channel(sub["channel_id"])
     return {
         "monitored_channel_id": monitored_channel_id,
-        "uploads": _uploads_data(guild, await db_youtube_uploads.get_settings(sub["id"])),
+        "uploads": _uploads_data(ctx, await db_youtube_uploads.get_settings(sub["id"])),
         # Nur wenn Videos überhaupt gepostet werden: Hinweis auf fehlende Rechte im Zielkanal
         "warning": channel_warning(ctx, target) if target and (switches["videos"] or switches["shorts"]) else None,
     }
@@ -169,6 +175,7 @@ async def add_alert(ctx: DashCtx) -> dict:
     channel = guild.get_channel(int(channel_id))
     if channel is None:
         raise DashboardError("dash_err_channel_gone")
+    require_channel_access(ctx, channel)
 
     login = handler.normalize_input(login_raw)
     if login is None:
@@ -204,6 +211,13 @@ async def edit_alert(ctx: DashCtx) -> dict:
 
     if message is not ... and message:
         message = str(message).strip()[:200] or None
+
+    if channel is not None:
+        require_channel_access(ctx, channel)
+    elif message is not ...:
+        sub = await db_stream_alerts.get_subscription(guild_id, monitored_channel_id)
+        if sub and (current := guild.get_channel(sub["channel_id"])) is not None:
+            require_channel_access(ctx, current)
 
     updated = await db_stream_alerts.update_subscription(
         guild_id=guild_id, monitored_channel_id=monitored_channel_id,
@@ -251,6 +265,11 @@ async def set_ping_role(ctx: DashCtx) -> dict:
         role = guild.get_role(int(role_id))
         if role is None:
             raise DashboardError("dash_err_role_gone")
+        # Wie /stream ping-role: weder @everyone noch Integrations-Rollen; nicht erwähnbare Rollen nur mit dem Recht,
+        # sie selbst zu pingen (systems/hierarchy.can_set_ping_role)
+        if role.is_default() or role.managed:
+            raise DashboardError("alerts_ping_invalid_role")
+        raise_if_denied(ctx, can_set_ping_role(ctx.actor, role))
         await db_stream_alerts.set_ping_role(guild_id, platform, int(role_id))
     else:
         await db_stream_alerts.remove_ping_role(guild_id, platform)
@@ -344,6 +363,7 @@ async def schedule_overview(ctx: DashCtx) -> dict:
 async def schedule_toggle(ctx: DashCtx) -> dict:
     """Schalter umlegen; der Bot gleicht sofort ab. Antwort: die neue Übersicht (Events, Fehler, Limit)."""
     monitored_channel_id = parse_id(ctx.payload.get("monitored_channel_id"), "monitored_channel_id wird benötigt")
+    raise_if_denied(ctx, can_manage_events(ctx.actor))   # Nexus legt Server-Events an bzw. löscht sie
     enabled = ctx.payload.get("enabled")
     if not isinstance(enabled, bool):
         raise InvalidRequest("enabled muss true oder false sein")
@@ -362,6 +382,7 @@ async def schedule_toggle(ctx: DashCtx) -> dict:
 async def schedule_image(ctx: DashCtx) -> dict:
     """Bildquelle eines eingeschalteten Kanals; der Bot gleicht sofort ab. Antwort: die neue Übersicht."""
     monitored_channel_id = parse_id(ctx.payload.get("monitored_channel_id"), "monitored_channel_id wird benötigt")
+    raise_if_denied(ctx, can_manage_events(ctx.actor))
     source = ctx.payload.get("source")
     if source not in stream_schedule.IMAGE_SOURCES:
         raise InvalidRequest(f"Unbekannte Bildquelle: {source!r}")
@@ -393,6 +414,7 @@ async def schedule_custom(ctx: DashCtx) -> dict:
     fehlt = unverändert). Erst wird alles geprüft, dann gespeichert — ein abgelehntes Bild speichert auch den Text
     nicht. Antwort: die neue Übersicht."""
     monitored_channel_id = parse_id(ctx.payload.get("monitored_channel_id"), "monitored_channel_id wird benötigt")
+    raise_if_denied(ctx, can_manage_events(ctx.actor))   # Text und Bild stehen im Event, das alle sehen
     has_text, has_image = "text" in ctx.payload, "image" in ctx.payload
     text = (_optional_str(ctx.payload, "text") or "").strip() or None
     encoded = _optional_str(ctx.payload, "image")

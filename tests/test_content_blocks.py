@@ -10,7 +10,7 @@ from discord import app_commands
 from PIL import Image
 
 from cogs.owner_tools import OwnerTools, content_status, run_content_action
-from config import OWNER_ID
+from config import settings
 from database import db_content_blocks, db_settings, db_stream_schedule
 from systems import stream_schedule
 from systems.stream_schedule import ScheduleError
@@ -168,7 +168,7 @@ async def test_nur_fuer_den_owner(bot, eigenes):
     assert await db_stream_schedule.get_custom_meta(eigenes.id) != {}
 
     inter = FakeInteraction(eigenes)
-    inter.user = types.SimpleNamespace(id=OWNER_ID)
+    inter.user = types.SimpleNamespace(id=settings().owner_id)
     await cog.content.callback(cog, inter, "abc", choice("status"), None)
     assert "Ungültige Server-ID" in inter.sent[-1]["content"]
 

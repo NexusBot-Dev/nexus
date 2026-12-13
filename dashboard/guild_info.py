@@ -1,6 +1,7 @@
 import logging
 from datetime import datetime, UTC
 from .registry import register_action, get_bot, DashCtx, DashboardError, InvalidRequest
+from .access import can_view, hidden_channel_name
 from database import db_settings
 from systems.hierarchy import check_bot_hierarchy
 
@@ -9,13 +10,16 @@ log = logging.getLogger(__name__)
 @register_action("guild", "channels")
 async def get_channels(ctx: DashCtx) -> dict:
     guild = ctx.guild
+    hidden = hidden_channel_name(ctx)
 
-    return {
-        "channels": [
-            {"id": str(ch.id), "name": ch.name}
-            for ch in guild.text_channels
-        ]
-    }
+    channels = []
+    for ch in guild.text_channels:
+        if can_view(ctx, ch):
+            channels.append({"id": str(ch.id), "name": ch.name})
+        else:
+            # Bleibt in der Liste, damit ein dort gespeicherter Kanal im Dashboard ausgewählt bleibt
+            channels.append({"id": str(ch.id), "name": hidden, "hidden": True})
+    return {"channels": channels}
 
 @register_action("guild", "info")
 async def get_guild_info(ctx: DashCtx) -> dict:

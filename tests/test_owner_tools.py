@@ -10,7 +10,7 @@ from discord.ext import commands
 
 from cogs.owner_tools import OwnerTools
 from emojis import NexusEmojis
-from config import OWNER_ID, SUPPORT_GUILD_ID
+from config import settings
 from database import db_settings
 from tests.conftest import add_guild, query
 from tests.test_member_leave import click
@@ -23,7 +23,7 @@ def test_gruppe_nur_im_support_server_und_fuer_admins():
     group = OwnerTools.owner
     assert isinstance(group, app_commands.Group)
     assert group.name == "owner"
-    assert group._guild_ids == [SUPPORT_GUILD_ID]
+    assert group._guild_ids == [settings().support_guild_id]
     assert group.default_permissions == discord.Permissions(administrator=True)
     assert {command.name for command in group.commands} == SUBCOMMANDS
 
@@ -31,7 +31,7 @@ def test_gruppe_nur_im_support_server_und_fuer_admins():
 async def test_registrierung_nur_im_support_server():
     bot = commands.Bot(command_prefix="!", intents=discord.Intents.none())
     await bot.add_cog(OwnerTools(bot))
-    support = discord.Object(SUPPORT_GUILD_ID)
+    support = discord.Object(settings().support_guild_id)
     assert [command.name for command in bot.tree.get_commands(guild=support)] == ["owner"]
     assert bot.tree.get_commands() == []   # nicht global
     names = {command.qualified_name for command in bot.tree.walk_commands(guild=support)}
@@ -76,7 +76,7 @@ async def test_user_count(guild, bot):
     guild._member_count, second._member_count, third._member_count = 7_500, 4_000, None   # None: unbekannt
     cog = OwnerTools(bot)
     inter = FakeInteraction(guild)
-    inter.user = types.SimpleNamespace(id=OWNER_ID)
+    inter.user = types.SimpleNamespace(id=settings().owner_id)
     await _call(cog, "user-count", inter)
     assert inter.sent[-1]["content"] == "📊 11.500 eindeutige Nutzer über 3 Server (Schwelle: 10.000)"
     assert inter.sent[-1]["ephemeral"] is True
@@ -85,7 +85,7 @@ async def test_user_count(guild, bot):
 async def test_broadcast_fragt_nach_dem_ziel(guild, bot):
     cog = OwnerTools(bot)
     inter = FakeInteraction(guild)
-    inter.user = types.SimpleNamespace(id=OWNER_ID)
+    inter.user = types.SimpleNamespace(id=settings().owner_id)
     await _call(cog, "broadcast", inter)
     assert inter.sent[-1]["content"] == "An wen soll gesendet werden?"
     assert inter.sent[-1]["ephemeral"] is True
@@ -129,7 +129,7 @@ def discord_api(bot):
 
 async def _run_permissions(bot, guild, command=None) -> str:
     inter = FakeInteraction(guild)
-    inter.user = types.SimpleNamespace(id=OWNER_ID)
+    inter.user = types.SimpleNamespace(id=settings().owner_id)
     await _call(OwnerTools(bot), "command-permissions", inter, command)
     [message] = inter.sent
     assert message["ephemeral"] is True
@@ -142,7 +142,7 @@ async def test_command_permissions_nichts_geaendert(guild, bot, discord_api):
     assert text == f"{NexusEmojis.CHECKMARK} Auf keinem der 2 Server sind eigene Befehlsrechte gesetzt."
     assert sorted(g for _, g in discord_api.requests) == sorted(bot.guilds_by_id)   # jeder Server einmal
     assert {a for a, _ in discord_api.requests} == {APP_ID}
-    assert discord_api.fetches == [None, SUPPORT_GUILD_ID]
+    assert discord_api.fetches == [None, settings().support_guild_id]
 
 
 async def test_command_permissions_uebersicht(guild, bot, discord_api):
@@ -211,7 +211,7 @@ async def _locale_guild(bot, name: str, *, nexus: str | None, discord_locale: st
 
 async def _run_locale_check(bot, guild) -> str:
     inter = FakeInteraction(guild)
-    inter.user = types.SimpleNamespace(id=OWNER_ID)
+    inter.user = types.SimpleNamespace(id=settings().owner_id)
     await _call(OwnerTools(bot), "locale-check", inter)
     [message] = inter.sent
     assert message["ephemeral"] is True
@@ -292,7 +292,7 @@ async def test_locale_check_lange_kandidatenliste_wird_gekuerzt(guild, bot):
 
 async def _start_locale_apply(bot, guild):
     inter = FakeInteraction(guild)
-    inter.user = types.SimpleNamespace(id=OWNER_ID)
+    inter.user = types.SimpleNamespace(id=settings().owner_id)
     return inter, asyncio.create_task(_call(OwnerTools(bot), "locale-apply", inter))
 
 
@@ -371,7 +371,7 @@ async def test_locale_apply_nichts_zu_tun(guild, bot):
     await _locale_guild(bot, "Community DE", nexus="de", discord_locale="de", community=True)
     await _locale_guild(bot, "Community EN", nexus="de", discord_locale="en-GB", community=True)
     inter = FakeInteraction(guild)
-    inter.user = types.SimpleNamespace(id=OWNER_ID)
+    inter.user = types.SimpleNamespace(id=settings().owner_id)
     await asyncio.wait_for(_call(OwnerTools(bot), "locale-apply", inter), 5)   # keine Rückfrage, auf die er wartet
     [message] = inter.sent
     assert message["content"] == (f"{NexusEmojis.CHECKMARK} Nichts umzustellen: Kein Community-Server mit einer "

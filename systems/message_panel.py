@@ -11,7 +11,9 @@ from emojis import NexusEmojis
 from systems.premium import is_premium
 from systems.greeting_panel import open_style_panel
 from systems.premium_ui import send_upsell
-from systems.ui import NexusModal, NexusView, with_emoji
+from systems.ui import NexusModal, NexusView, send_ephemeral, with_emoji
+from systems.greeting import can_change_greeting
+from systems.hierarchy import format_issue
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,9 @@ class MessageModal(NexusModal):
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
+        if not (check := await can_change_greeting(interaction.guild, interaction.user, self.kind.greeting_kind)):
+            await send_ephemeral(interaction, format_issue(check, self.lang))
+            return
         if self.message_id is None:
             await db_greetings.add_message(self.guild_id, self.kind.greeting_kind, self.message_input.value)
             name = "added"
@@ -125,6 +130,9 @@ class DeleteConfirmView(NexusView):
     @discord.ui.button(style=discord.ButtonStyle.danger)
     async def confirm_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer()
+        if not (check := await can_change_greeting(interaction.guild, interaction.user, self.kind.greeting_kind)):
+            await send_ephemeral(interaction, format_issue(check, self.lang))
+            return
         await db_greetings.delete_message(self.guild_id, self.kind.greeting_kind, self.message_id)
         await interaction.edit_original_response(
             content=self.kind.text(self.lang, "deleted").format(nexus_checkmark=NexusEmojis.CHECKMARK, id=self.message_id),

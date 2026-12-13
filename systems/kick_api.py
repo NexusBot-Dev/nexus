@@ -3,7 +3,7 @@ import logging
 import aiohttp
 import asyncio
 import re
-from config import KICK_CLIENT_ID, KICK_CLIENT_SECRET
+from config import settings
 from systems.platform_registry import register_platform, PlatformHandler
 
 log = logging.getLogger(__name__)
@@ -27,8 +27,8 @@ def normalize_kick_input(raw: str) -> str | None:
 
 async def _fetch_new_token(session: aiohttp.ClientSession) -> tuple[str, int]:
     payload = {
-        "client_id": KICK_CLIENT_ID,
-        "client_secret": KICK_CLIENT_SECRET,
+        "client_id": settings().kick_client_id,
+        "client_secret": settings().kick_client_secret,
         "grant_type": "client_credentials",
     }
     async with session.post(TOKEN_URL, data=payload) as resp:

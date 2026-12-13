@@ -4,6 +4,7 @@ from datetime import UTC
 from .registry import register_action, DashCtx
 from .guild_info import get_guild_info
 from .moderation import ensure_members_cached
+from .tickets import visible_tickets
 from database import db_tickets, db_ticket_categories, db_stream_alerts, db_levels
 
 RECENT_TICKETS = 3
@@ -37,7 +38,7 @@ async def get_guild_overview(ctx: DashCtx) -> dict:
         # Für Timeouts und Namen muss der Bot jedes Mitglied kennen, nicht nur die gecachten
         tg.create_task(ensure_members_cached(guild))
 
-    open_tickets = tickets_task.result()
+    open_tickets = visible_tickets(ctx, tickets_task.result())   # nur Tickets, die der User sieht
     categories = {c["id"]: c["name"] for c in categories_task.result()}
     subs = subs_task.result()
 

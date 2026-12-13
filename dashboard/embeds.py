@@ -7,6 +7,8 @@ from .registry import register_action, get_bot, parse_id, DashCtx, DashboardErro
 from database import db_embeds, db_settings, db_limits
 from systems.premium import is_premium
 from systems.embed_posts import build_embed, track_post, refresh_posts
+from systems.hierarchy import can_use_channel
+from .access import require_channel_access
 
 log = logging.getLogger(__name__)
 
@@ -58,8 +60,10 @@ async def add_embed(ctx: DashCtx) -> dict:
         raise DashboardError("dash_err_embed_content_too_long")
     channel_id = parse_id(channel_id, "Gültiger Channel wird benötigt")
 
-    if guild.get_channel(channel_id) is None:
+    channel = guild.get_channel(channel_id)
+    if channel is None:
         raise DashboardError("dash_err_channel_gone")
+    require_channel_access(ctx, channel)
 
     if not await db_embeds.can_save_embed(guild_id):
         premium = await is_premium(guild_id)
@@ -100,6 +104,12 @@ async def edit_embed(ctx: DashCtx) -> dict:
         if guild.get_channel(channel_id_int) is None:
             raise DashboardError("dash_err_channel_gone")
 
+    # Bearbeiten ändert auch die schon geposteten Nachrichten: Der User muss in allen betroffenen Channels selbst
+    # schreiben dürfen — sonst ließe sich so z. B. eine Ankündigung umschreiben, die ein Admin gepostet hat
+    for target_id in sorted({channel_id_int, *(p["channel_id"] for p in await db_embeds.get_posts(embed_id, guild_id))}):
+        if target_id and (target := guild.get_channel_or_thread(target_id)) is not None:
+            require_channel_access(ctx, target)
+
     updated = await db_embeds.update_embed(embed_id, guild_id, title, description, channel_id_int)
     if not updated:
         raise DashboardError("dash_err_embed_not_found")
@@ -137,6 +147,10 @@ async def post_now(ctx: DashCtx) -> dict:
     channel = guild.get_channel(embed_data["channel_id"])
     if channel is None:
         raise DashboardError("dash_err_channel_gone")
+    require_channel_access(ctx, channel)
+    # Vorher prüfen statt Discords 403 abzuwarten: Abgelehnte Anfragen zählen gegen die IP des Bots
+    if not can_use_channel(channel, "send_messages", "embed_links"):
+        raise DashboardError("dash_err_no_post_permission")
 
     color = await db_settings.get_color(guild_id)
     discord_embed = build_embed(embed_data["title"], embed_data["description"], color)
@@ -164,6 +178,11 @@ async def schedule_embed(ctx: DashCtx) -> dict:
     if not scheduled_at_iso:   # leeres Datumsfeld in der Oberfläche
         raise DashboardError("dash_err_embed_invalid_date")
     await _ensure_active(guild_id, embed_id)
+    # Geplant postet Nexus später von selbst — geprüft wird jetzt, beim Planen
+    embed_data = await db_embeds.get_embed(embed_id, guild_id)
+    channel = ctx.guild.get_channel(embed_data["channel_id"]) if embed_data and embed_data.get("channel_id") else None
+    if channel is not None:
+        require_channel_access(ctx, channel)
 
     try:
         tz_name = await db_settings.get_timezone(guild_id)

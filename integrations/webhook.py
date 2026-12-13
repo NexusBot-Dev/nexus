@@ -7,16 +7,16 @@ import base64
 import asyncio
 from aiohttp import web
 from discord.ext import commands
-from config import APPLICATION_ID, TWITCH_WEBHOOK_SECRET, DASHBOARD_TOKEN, KICK_PUBLIC_KEY, TOPGG_WEBHOOK_SECRET
+from config import APPLICATION_ID, settings
 from datetime import datetime, timedelta, UTC
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.exceptions import InvalidSignature
-from dashboard.dashboard_auth import dashboard_auth_middleware
+from dashboard.dashboard_auth import MIN_TOKEN_LENGTH, dashboard_auth_middleware
 from dashboard.registry import DashboardError, InvalidRequest, get_handler
 from dashboard import settings as dashboard_settings
 from database import db_stream_alerts, db_votes, db_youtube_uploads
-from systems import background, youtube_websub
+from systems import background, twitch_eventsub, youtube_websub
 from collections import OrderedDict
 
 MAX_MESSAGE_AGE = timedelta(minutes=10)
@@ -88,16 +88,17 @@ def _topgg_vote(data: dict, now: datetime) -> tuple[int, datetime] | None:
 class WebhookServer(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        
+        config = settings()
+
         self.app = web.Application(middlewares=[dashboard_auth_middleware])
-        self.app["dashboard_token"] = DASHBOARD_TOKEN
+        self.app["dashboard_token"] = config.dashboard_token
 
         self.app.router.add_post("/webhooks/twitch", self.handle_twitch)
-        self.twitch_secret = TWITCH_WEBHOOK_SECRET
+        self.twitch_secret = config.twitch_webhook_secret
 
         self.app.router.add_post("/webhooks/kick", self.handle_kick)
         try:
-            self._kick_public_key = serialization.load_pem_public_key(KICK_PUBLIC_KEY.encode("utf-8"))
+            self._kick_public_key = serialization.load_pem_public_key(config.kick_public_key.encode("utf-8"))
         except Exception:
             log.exception("KICK_PUBLIC_KEY ungültig, wird beim ersten Webhook nachgeladen.")
             self._kick_public_key = None
@@ -107,7 +108,7 @@ class WebhookServer(commands.Cog):
         # YouTube (WebSub): GET bestätigt Abos, POST bringt neue Videos — systems/youtube_websub.py
         self.app.router.add_get("/webhooks/youtube", self.handle_youtube_verify)
         self.app.router.add_post("/webhooks/youtube", self.handle_youtube)
-        self.topgg_secret = TOPGG_WEBHOOK_SECRET
+        self.topgg_secret = config.topgg_webhook_secret
 
         self.app.router.add_post("/api/dashboard/module/{module}/{action}", self.handle_module_action)
         self.app.router.add_post("/api/dashboard/settings", self.handle_settings_update)
@@ -119,11 +120,11 @@ class WebhookServer(commands.Cog):
         self._tasks = set()
         self._notification_slots = asyncio.Semaphore(MAX_CONCURRENT_NOTIFICATIONS)
 
-        if not DASHBOARD_TOKEN or len(DASHBOARD_TOKEN) < 32:
-            log.warning("DASHBOARD_TOKEN ist leer oder kürzer als 32 Zeichen — Dashboard-API ist gesperrt bzw. schwach geschützt.")
-        if not TWITCH_WEBHOOK_SECRET:
+        if not config.dashboard_token or len(config.dashboard_token) < MIN_TOKEN_LENGTH:
+            log.warning("DASHBOARD_TOKEN ist leer oder kürzer als %d Zeichen — Dashboard-API ist gesperrt.", MIN_TOKEN_LENGTH)
+        if not config.twitch_webhook_secret:
             log.warning("TWITCH_WEBHOOK_SECRET ist leer — Twitch-Webhooks werden abgelehnt.")
-        if not TOPGG_WEBHOOK_SECRET:
+        if not config.topgg_webhook_secret:
             log.warning("TOPGG_WEBHOOK_SECRET ist leer — top.gg-Votes werden abgelehnt.")
         if not youtube_websub.enabled():
             log.info("YOUTUBE_WEBHOOK_SECRET ist leer — YouTube-Push aus, neue Videos nur über die Abfrage.")
@@ -136,6 +137,9 @@ class WebhookServer(commands.Cog):
         set_bot(self.bot)
         self.runner = web.AppRunner(self.app)
         await self.runner.setup()
+        # 0.0.0.0 ist gewollt: Im Container müssen nginx und das Dashboard den Port erreichen.
+        # Webhooks und Dashboard-API teilen sich den Port. Die API schützt der Token
+        # (dashboard_auth.py), das Routing in nginx ist nur eine zweite Schicht.
         site = web.TCPSite(self.runner, "0.0.0.0", 8080)
         await site.start()
         log.info("Zentraler Webhook-Server lauscht auf Port 8080.")
@@ -175,7 +179,10 @@ class WebhookServer(commands.Cog):
                 log.warning("Dashboard-Aktion %s/%s: ungültige Anfrage auf %s: %s", module, action, ctx.guild_id, e.detail)
             return web.json_response({"ok": False, "error": e.render(ctx.lang)}, status=400)
         except ValueError as e:
-            return web.json_response({"ok": False, "error": str(e)}, status=400)
+            # Eingabe, die eine Prüfung tiefer unten (z. B. in database/) ablehnt — über die Oberfläche nicht erreichbar.
+            # Der Text ist für Entwickler (Spaltennamen, interne Grenzen): ins Log, der Admin sieht "Ungültige Anfrage".
+            log.warning("Dashboard-Aktion %s/%s: abgelehnt auf %s: %s", module, action, ctx.guild_id, e)
+            return web.json_response({"ok": False, "error": InvalidRequest(str(e)).render(ctx.lang)}, status=400)
         except Exception:
             log.exception("Dashboard-Aktion fehlgeschlagen: %s/%s", module, action)
             return web.json_response({"ok": False, "error": "internal_error"}, status=500)
@@ -292,14 +299,15 @@ class WebhookServer(commands.Cog):
             return web.json_response({"ok": False, "error": "invalid_request"}, status=400)
 
         try:
-            result = await dashboard_settings.update_settings(ctx.guild_id, fields, ctx.lang)
+            result = await dashboard_settings.update_settings(ctx.guild_id, fields, ctx.lang, actor=ctx.actor)
             return web.json_response({"ok": True, "data": result})
         except DashboardError as e:
             if isinstance(e, InvalidRequest):
                 log.warning("Settings-Update auf %s: ungültige Anfrage: %s", ctx.guild_id, e.detail)
             return web.json_response({"ok": False, "error": e.render(ctx.lang)}, status=400)
         except ValueError as e:
-            return web.json_response({"ok": False, "error": str(e)}, status=400)
+            log.warning("Settings-Update auf %s: abgelehnt: %s", ctx.guild_id, e)
+            return web.json_response({"ok": False, "error": InvalidRequest(str(e)).render(ctx.lang)}, status=400)
         except Exception:
             log.exception("Settings-Update fehlgeschlagen für Guild %s", ctx.guild_id)
             return web.json_response({"ok": False, "error": "internal_error"}, status=500)
@@ -338,9 +346,12 @@ class WebhookServer(commands.Cog):
         if msg_type == "revocation":
             sub = data.get("subscription", {})
             log.warning(
-                "Twitch-EventSub-Abo widerrufen: %s (Grund: %s)",
-                sub.get("id"), sub.get("status"),
+                "Twitch-EventSub-Abo widerrufen: %s %s für Kanal %s (Grund: %s).",
+                sub.get("type"), sub.get("id"), (sub.get("condition") or {}).get("broadcaster_user_id"),
+                sub.get("status"),
             )
+            # Sonst bleiben die Alerts für diesen Streamer auf allen Servern still aus (systems/twitch_eventsub.py)
+            twitch_eventsub.reconcile_soon(sub.get("status"))
             return web.Response(status=200)
 
         if msg_type == "notification":
@@ -393,18 +404,23 @@ class WebhookServer(commands.Cog):
         return web.Response(status=200)
 
     async def handle_youtube_verify(self, request: web.Request) -> web.Response:
-        """Der Hub fragt nach, ob Nexus ein Abo wirklich will. Bestätigt wird nur, was zum Stand passt: Abo für einen
-        überwachten Kanal, Kündigung für einen nicht mehr überwachten. Sonst 404 — der Hub verwirft die Anfrage."""
+        """Der Hub fragt nach, ob Nexus ein Abo wirklich will. Bestätigt wird nur eine Anfrage, die Nexus selbst gerade
+        gestellt hat (youtube_websub.take_pending) und die zum Stand passt: Abo für einen überwachten Kanal, Kündigung
+        für einen nicht mehr überwachten. Sonst 404 — der Hub verwirft die Anfrage."""
         if not youtube_websub.enabled():
             return web.Response(status=404)
         mode = request.query.get("hub.mode", "")
         channel_id = youtube_websub.channel_id_from_topic(request.query.get("hub.topic", ""))
         challenge = request.query.get("hub.challenge", "")
         if mode == "denied":
-            log.warning("YouTube-Push: Hub hat das Abo für %s abgelehnt (%s).",
-                        channel_id, request.query.get("hub.reason", "ohne Grund"))
+            # Nur zu einer eigenen offenen Anfrage loggen — sonst könnte jeder das Log mit Ablehnungen füllen
+            if channel_id is not None and youtube_websub.take_pending("subscribe", channel_id):
+                log.warning("YouTube-Push: Hub hat das Abo für %s abgelehnt (%s).",
+                            channel_id, request.query.get("hub.reason", "ohne Grund")[:200])
             return web.Response(status=200)
         if channel_id is None or not challenge or mode not in ("subscribe", "unsubscribe"):
+            return web.Response(status=404)
+        if not youtube_websub.take_pending(mode, channel_id):
             return web.Response(status=404)
 
         monitored = await db_stream_alerts.get_monitored_channel("youtube", channel_id)

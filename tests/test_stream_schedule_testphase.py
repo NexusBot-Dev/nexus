@@ -18,8 +18,8 @@ def gesperrt(monkeypatch):
 
 
 @pytest.fixture
-def dev_server(guild, monkeypatch):
-    monkeypatch.setattr(stream_schedule, "DEV_GUILD_ID", guild.id)
+def dev_server(guild, override_settings):
+    override_settings(dev_guild_id=guild.id)
 
 
 async def test_anderer_server_kann_nicht_einschalten(dash, guild, twitch):

@@ -13,7 +13,7 @@ from systems.platform_registry import PLATFORM_HANDLERS
 from config import DASHBOARD_URL, NEXUS_FOOTER
 from systems.ui import NexusView, NexusModal, error_msg, send_ephemeral, with_emoji
 from systems.alert_dispatch import ALERT_CHANNEL_PERMS, finish_ended_streams
-from systems.hierarchy import missing_perms, perm_label
+from systems.hierarchy import can_manage_events, can_set_ping_role, format_issue, missing_perms, perm_label
 from systems import stream_alert_service as alert_service
 from systems import schedule_images, stream_schedule
 from systems.premium_ui import send_upsell
@@ -103,6 +103,15 @@ def _schedule_status(entry: stream_schedule.ScheduleEntry, lang: dict, premium: 
     return text
 
 
+async def _deny_events(interaction: discord.Interaction, lang: dict) -> bool:
+    """Streamplan ändern: Nexus legt Server-Events mit Text und Bild an — wie in Discord nur mit „Events erstellen“
+    (systems/hierarchy.can_manage_events). Sonst Hinweis und True."""
+    if check := can_manage_events(interaction.user):
+        return False
+    await send_ephemeral(interaction, format_issue(check, lang))
+    return True
+
+
 async def schedule_panel(
     bot, guild: discord.Guild, lang: dict, *, back: bool = False,
 ) -> tuple[discord.Embed, "NexusView | None"]:
@@ -190,6 +199,8 @@ class StreamScheduleView(NexusView):
     @discord.ui.select(row=0)
     async def select_streamer(self, interaction: discord.Interaction, select: discord.ui.Select):
         await interaction.response.defer()
+        if await _deny_events(interaction, self.lang):
+            return
         entry = self.entries[int(select.values[0])]
         try:
             await stream_schedule.set_enabled(self.bot, interaction.guild_id, entry.monitored_channel_id, not entry.enabled)
@@ -207,6 +218,8 @@ class StreamScheduleView(NexusView):
     @discord.ui.select(row=1)
     async def select_image(self, interaction: discord.Interaction, select: discord.ui.Select):
         await interaction.response.defer()
+        if await _deny_events(interaction, self.lang):
+            return
         monitored_channel_id, source = select.values[0].split(":", 1)
         try:
             await stream_schedule.set_image_source(self.bot, interaction.guild_id, int(monitored_channel_id), source)
@@ -312,6 +325,8 @@ class ScheduleCustomModal(NexusModal):
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer()
+        if await _deny_events(interaction, self.lang):
+            return
         guild_id, mc_id = interaction.guild_id, self.entry.monitored_channel_id
         problems: list[str] = []
         premium_lost = changed = False
@@ -906,6 +921,10 @@ class PingRoleView(NexusView):
             await interaction.followup.send(error_msg(lang.get(
                 "alerts_ping_invalid_role", "@everyone and roles managed by an integration can't be used as ping role.")),
                 ephemeral=True)
+            return
+        # Nicht erwähnbare Rolle: nur, wer sie selbst pingen dürfte (systems/hierarchy.can_set_ping_role)
+        if not (check := can_set_ping_role(interaction.user, role)):
+            await interaction.followup.send(format_issue(check, lang), ephemeral=True)
             return
         await db_stream_alerts.set_ping_role(interaction.guild_id, scope, role.id)
         if role.mentionable or interaction.guild.me.guild_permissions.mention_everyone:

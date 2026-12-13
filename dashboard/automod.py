@@ -1,12 +1,13 @@
 import logging
 
 import discord
-from .registry import register_action, DashCtx, DashboardError, InvalidRequest
+from .registry import register_action, DashCtx, DashboardError, InvalidRequest, RenderedError
 from database import db_automod, db_honeypot
 from cogs.utils import get_lang
 from systems import automod_escalation, automod_links, automod_rules, shield_assets, shield_whitelist
 from systems import honeypot as hp_system
-from systems.hierarchy import issue_text
+from systems.hierarchy import Issue, PermCheck, actor_missing, can_set_escalation, issue_text, perm_label
+from .access import raise_if_denied
 
 log = logging.getLogger(__name__)
 
@@ -15,9 +16,29 @@ async def _rule_data(guild, kind: str, rule) -> dict:
     return {**automod_rules.read_settings(kind, rule), **content}
 
 
+async def _escalation_rights(ctx: DashCtx) -> PermCheck:
+    """Straft die Eskalation (Timeout, Kick, Bann), darf nur ändern, was AutoMod erkennt, wer diese Strafen selbst
+    verhängen darf — sonst würde ein weiter gefasster Wortfilter zur Bannfalle (systems/hierarchy.can_set_escalation)."""
+    escalation = await db_automod.get_escalation(ctx.guild_id)   # gecacht
+    return can_set_escalation(ctx.actor, escalation["steps"]) if escalation["enabled"] else PermCheck()
+
+
+def _escalation_error(check: PermCheck) -> DashboardError:
+    return DashboardError("dash_err_am_escalation_perms", perms=", ".join(f"`{perm_label(p)}`" for p in check.missing))
+
+
+async def _require_escalation_rights(ctx: DashCtx) -> None:
+    if not (check := await _escalation_rights(ctx)):
+        raise _escalation_error(check)
+
+
 @register_action("automod", "status")
 async def status(ctx: DashCtx) -> dict:
     guild, guild_id = ctx.guild, ctx.guild_id
+    # AutoMod-Regeln lesen braucht „Server verwalten“. Vorher prüfen statt Discords 403 abzuwarten: Abgelehnte
+    # Anfragen zählen gegen die IP des Bots, und die Übersicht ist eine lesende Aktion mit großzügigem Limit.
+    if not guild.me.guild_permissions.manage_guild:
+        raise RenderedError(issue_text(PermCheck(Issue.MISSING_PERMS, missing=("manage_guild",)), ctx.lang))
     overview = await automod_rules.get_overview(guild, await get_lang(guild_id))
     active_rules = overview.nexus
     shield_enabled = bool(await db_automod.get_antinuke(guild_id))
@@ -65,6 +86,7 @@ async def status(ctx: DashCtx) -> dict:
         "honeypot_punish_members": honeypot["punish_members"],
         "honeypot_punish_bots": honeypot["punish_bots"],
         "honeypot_day_options": list(db_honeypot.TIMEOUT_DAY_OPTIONS),
+        "honeypot_can_edit": _can_edit_honeypot(ctx),   # nur Administratoren (wie /honeypot)
     }
 
 @register_action("automod", "toggle-rule")
@@ -73,6 +95,11 @@ async def toggle_rule(ctx: DashCtx) -> dict:
     rule_key = payload.get("rule_key")
     if rule_key not in automod_rules.RULE_KINDS:
         raise InvalidRequest(f"Unbekannte Regel: {rule_key!r}")
+    if not (check := await _escalation_rights(ctx)):
+        # Ausschalten darf jeder mit Dashboard-Zugriff. Den Zustand nur dann abfragen (eine Anfrage an Discord mehr).
+        current = (await automod_rules.get_nexus_rules(guild, await get_lang(guild_id))).get(rule_key)
+        if current is None or not current.enabled:
+            raise _escalation_error(check)
 
     try:
         enabled, _ = await automod_rules.toggle_rule(
@@ -91,6 +118,7 @@ async def toggle_rule(ctx: DashCtx) -> dict:
 @register_action("automod", "set-keywords")
 async def set_keywords(ctx: DashCtx) -> dict:
     guild, guild_id, payload = ctx.guild, ctx.guild_id, ctx.payload
+    await _require_escalation_rights(ctx)
     try:
         keywords = automod_rules.clean_words(payload.get("keywords"), "keywords", automod_rules.MAX_WORDS)
     except automod_rules.SettingsError as e:
@@ -133,6 +161,10 @@ async def rule_settings(ctx: DashCtx) -> dict:
     fields = {name: payload[name] for name in _SETTING_FIELDS if name in payload}
     if not fields:
         raise InvalidRequest("Keine Einstellung übergeben")
+    # Timeout als Aktion der Regel: wie in Discord nur mit „Mitglieder moderieren“ (Wert prüft update_settings)
+    if _positive(fields.get("timeout_minutes")):
+        raise_if_denied(ctx, actor_missing(ctx.actor, "moderate_members"))
+    await _require_escalation_rights(ctx)
     try:
         rule = await automod_rules.update_settings(
             ctx.guild, rule_key, await get_lang(ctx.guild_id), reason="Nexus Dashboard — Einstellungen", **fields,
@@ -140,6 +172,13 @@ async def rule_settings(ctx: DashCtx) -> dict:
     except automod_rules.SettingsError as e:
         raise _settings_error(e) from None
     return {"rule_key": rule_key, **automod_rules.read_settings(rule_key, rule)}
+
+def _positive(value) -> bool:
+    try:
+        return int(value) > 0
+    except (TypeError, ValueError):
+        return False   # ungültig: meldet update_settings
+
 
 def _settings_error(e: automod_rules.SettingsError) -> DashboardError:
     return InvalidRequest(e.key) if e.invalid else DashboardError(e.key, **e.params)
@@ -152,6 +191,7 @@ async def rule_content(ctx: DashCtx) -> dict:
     payload = ctx.payload
     rule_key = payload.get("rule_key")
     lang = await get_lang(ctx.guild_id)
+    await _require_escalation_rights(ctx)
     try:
         if rule_key == "links":
             fields = {n: payload[n] for n in ("block_invites", "allow_support", "blocked_domains", "partner_links") if n in payload}
@@ -175,6 +215,9 @@ async def escalation(ctx: DashCtx) -> dict:
     if not fields:
         raise InvalidRequest("Keine Einstellung übergeben")
     try:
+        enabled, steps = await automod_escalation.resolve(ctx.guild, **fields)
+        if enabled:   # Ausschalten darf jeder mit Dashboard-Zugriff
+            raise_if_denied(ctx, can_set_escalation(ctx.actor, steps))
         return await automod_escalation.update(ctx.guild, **fields)
     except automod_rules.SettingsError as e:
         raise _settings_error(e) from None
@@ -186,6 +229,7 @@ async def adopt_rule(ctx: DashCtx) -> dict:
     rule_key = ctx.payload.get("rule_key")
     if rule_key not in automod_rules.SINGLE_PER_GUILD:
         raise InvalidRequest(f"Nicht übernehmbar: {rule_key!r}")
+    await _require_escalation_rights(ctx)
     try:
         rule = await automod_rules.adopt_rule(
             ctx.guild, rule_key, await get_lang(ctx.guild_id), reason="Nexus Dashboard — übernommen",
@@ -247,6 +291,15 @@ async def shield_roles(ctx: DashCtx) -> dict:
         raise DashboardError(e.key, **e.params) from None
     return await shield_whitelist.overview(ctx.guild, ctx.actor)
 
+def _can_edit_honeypot(ctx: DashCtx) -> bool:
+    return ctx.actor.guild_permissions.administrator   # Owner hat immer alle Rechte
+
+def _require_honeypot_admin(ctx: DashCtx) -> None:
+    """Honeypot nur für Administratoren, wie /honeypot. Der Honeypot bestraft jeden, der dort schreibt (bis hin zum
+    Bann) — mit „Server verwalten“ allein ließe sich sonst eine Bannfalle aufstellen, ohne selbst bannen zu dürfen."""
+    if not _can_edit_honeypot(ctx):
+        raise DashboardError("dash_err_honeypot_admin_only")
+
 def _honeypot_texts(payload: dict) -> tuple[str, str]:
     """Titel (optional — leer = Standardtitel in der Server-Sprache) und Warntext aus dem Request."""
     title = str(payload.get("title") or "").strip()
@@ -260,6 +313,7 @@ def _honeypot_texts(payload: dict) -> tuple[str, str]:
 @register_action("automod", "create-honeypot")
 async def create_honeypot(ctx: DashCtx) -> dict:
     guild, payload = ctx.guild, ctx.payload
+    _require_honeypot_admin(ctx)
     name = (payload.get("name") or "").strip()
     title, warn_text = _honeypot_texts(payload)
     if not name or not warn_text:
@@ -270,7 +324,7 @@ async def create_honeypot(ctx: DashCtx) -> dict:
         channel = await hp_system.create(guild, name, title, warn_text, server_lang)
     except hp_system.HoneypotError as e:
         if e.code == "perms":
-            raise ValueError(issue_text(e.check, ctx.lang)) from None
+            raise RenderedError(issue_text(e.check, ctx.lang)) from None
         if e.code == "exists":
             raise DashboardError("dash_err_am_honeypot_exists") from None
         raise DashboardError("dash_err_missing_manage_channels") from None
@@ -285,6 +339,7 @@ async def create_honeypot(ctx: DashCtx) -> dict:
 @register_action("automod", "set-honeypot-text")
 async def set_honeypot_text(ctx: DashCtx) -> dict:
     """Titel/Text der Warn-Nachricht speichern und die Nachricht im Channel anpassen."""
+    _require_honeypot_admin(ctx)
     guild = ctx.guild
     title, warn_text = _honeypot_texts(ctx.payload)
     if not warn_text:
@@ -300,6 +355,7 @@ async def set_honeypot_text(ctx: DashCtx) -> dict:
 @register_action("automod", "set-honeypot-punishment")
 async def set_honeypot_punishment(ctx: DashCtx) -> dict:
     """Bestrafung für Mitglieder und Bots sowie die Timeout-Dauer (einzeln oder zusammen)."""
+    _require_honeypot_admin(ctx)
     payload, fields = ctx.payload, {}
     for key, column in (("members", "punish_members"), ("bots", "punish_bots")):
         if key in payload:
@@ -319,6 +375,7 @@ async def set_honeypot_punishment(ctx: DashCtx) -> dict:
 
 @register_action("automod", "delete-honeypot")
 async def delete_honeypot(ctx: DashCtx) -> dict:
+    _require_honeypot_admin(ctx)
     channel = await hp_system.get_channel(ctx.guild)
     if channel is None:
         raise DashboardError("dash_err_am_honeypot_missing")
@@ -327,6 +384,7 @@ async def delete_honeypot(ctx: DashCtx) -> dict:
 
 @register_action("automod", "set-honeypot-timeout")
 async def set_honeypot_timeout(ctx: DashCtx) -> dict:
+    _require_honeypot_admin(ctx)
     guild_id, payload = ctx.guild_id, ctx.payload
     try:
         days = int(payload.get("days"))

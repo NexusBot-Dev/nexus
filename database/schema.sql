@@ -460,10 +460,13 @@ CREATE TABLE `ticket_categories` (
   `ticket_counter` int(11) NOT NULL DEFAULT 0,
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   `form_id` int(11) DEFAULT NULL,
+  `panel_id` int(11) DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_guild` (`guild_id`),
   KEY `idx_form` (`form_id`),
-  CONSTRAINT `fk_ticket_categories_form` FOREIGN KEY (`form_id`) REFERENCES `ticket_forms` (`id`) ON DELETE SET NULL
+  KEY `idx_panel` (`panel_id`),
+  CONSTRAINT `fk_ticket_categories_form` FOREIGN KEY (`form_id`) REFERENCES `ticket_forms` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_ticket_categories_panel` FOREIGN KEY (`panel_id`) REFERENCES `ticket_panels` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
 CREATE TABLE `ticket_category_roles` (
@@ -497,6 +500,20 @@ CREATE TABLE `ticket_forms` (
   `guild_id` bigint(20) NOT NULL,
   `name` varchar(100) NOT NULL,
   `title` varchar(45) NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `idx_guild` (`guild_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+
+CREATE TABLE `ticket_panels` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `guild_id` bigint(20) NOT NULL,
+  `name` varchar(100) NOT NULL,
+  `channel_id` bigint(20) DEFAULT NULL,
+  `message_id` bigint(20) DEFAULT NULL,
+  `title` varchar(256) NOT NULL,
+  `description` varchar(1000) NOT NULL DEFAULT '',
+  `mode` enum('buttons','dropdown') NOT NULL DEFAULT 'buttons',
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
   KEY `idx_guild` (`guild_id`)

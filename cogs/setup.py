@@ -7,7 +7,8 @@ from config import NEXUS_COLOR, DASHBOARD_URL
 from emojis import NexusEmojis
 from cogs.utils import get_lang, MODULE_DISPLAY, CORE_MODULES
 from translations import guild_locale
-from systems.hierarchy import check_bot_hierarchy, get_bot_position_info, can_apply_overwrites, format_issue
+from systems.hierarchy import (check_bot_hierarchy, get_bot_position_info, can_apply_overwrites, can_change_log_channel,
+                               can_set_setting_channel, current_log_target, format_issue)
 from systems.ui import NexusView, send_ephemeral, error_msg, with_emoji
 
 log = logging.getLogger(__name__)
@@ -66,6 +67,10 @@ async def _resolve_channel_and_check_perms(
 
     missing = _get_missing_channel_permissions(channel, bot_member, for_logging=for_logging)
     return channel, missing
+
+def _guild_channel(channel):
+    """Kanal-Objekt für die Rechteprüfung — None, wenn Nexus ihn nicht laden konnte (dann nur ein Teilobjekt)."""
+    return channel if isinstance(channel, discord.abc.GuildChannel) else None
 
 async def _validate_restored_channels(interaction: discord.Interaction) -> dict[str, str]:
     """Prüft beim Restore die gespeicherten Channels: gelöschte werden genullt, fehlende Rechte markiert."""
@@ -416,6 +421,11 @@ class LogChannelView(SetupStepView):
         await interaction.response.defer()   # vor API-Aufrufen: Discord gibt nur 3 s für die erste Antwort
         raw_channel = select.values[0]
         channel, missing = await _resolve_channel_and_check_perms(raw_channel, interaction.guild, interaction.client.user.id, for_logging=True)
+        # Log-Ziel nur umleiten, wer die Logs am bisherigen Ort lesen kann (systems/hierarchy.can_set_setting_channel)
+        stored = await db_settings.get_guild(interaction.guild_id) or {}
+        if not (check := can_set_setting_channel(interaction.guild, interaction.user, "log_channel_id", _guild_channel(channel), stored)):
+            await send_ephemeral(interaction, format_issue(check, self.lang))
+            return
 
         if missing:
             embed = await _channel_permission_warning_embed(channel, interaction.guild, interaction.client.user.id, True, self.lang)
@@ -432,6 +442,12 @@ class LogChannelView(SetupStepView):
     @discord.ui.button(label="✨ Create one for me", style=discord.ButtonStyle.secondary, row=1)
     async def create_log_channel(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer()   # vor API-Aufrufen: Discord gibt nur 3 s für die erste Antwort
+        # Neuer Log-Channel = Logs umleiten: nur, wer sie am bisherigen Ort lesen kann
+        stored = await db_settings.get_guild(interaction.guild_id) or {}
+        current = current_log_target(interaction.guild, "log_channel_id", stored)
+        if not (check := can_change_log_channel(interaction.user, current)):
+            await send_ephemeral(interaction, format_issue(check, self.lang))
+            return
         bot_role = interaction.guild.me.top_role
         overwrites = {
             interaction.guild.default_role: discord.PermissionOverwrite(view_channel=False),
@@ -490,6 +506,10 @@ class RulesChannelView(SetupStepView):
         await interaction.response.defer()   # vor API-Aufrufen: Discord gibt nur 3 s für die erste Antwort
         raw_channel = select.values[0]
         channel, missing = await _resolve_channel_and_check_perms(raw_channel, interaction.guild, interaction.client.user.id, for_logging=False)
+        stored = await db_settings.get_guild(interaction.guild_id) or {}
+        if not (check := can_set_setting_channel(interaction.guild, interaction.user, "rules_channel_id", _guild_channel(channel), stored)):
+            await send_ephemeral(interaction, format_issue(check, self.lang))
+            return
 
         if missing:
             embed = await _channel_permission_warning_embed(channel, interaction.guild, interaction.client.user.id, False, self.lang)
@@ -564,6 +584,10 @@ class WelcomeChannelView(SetupStepView):
         await interaction.response.defer()   # vor API-Aufrufen: Discord gibt nur 3 s für die erste Antwort
         raw_channel = select.values[0]
         channel, missing = await _resolve_channel_and_check_perms(raw_channel, interaction.guild, interaction.client.user.id, for_logging=False)
+        stored = await db_settings.get_guild(interaction.guild_id) or {}
+        if not (check := can_set_setting_channel(interaction.guild, interaction.user, "welcome_channel_id", _guild_channel(channel), stored)):
+            await send_ephemeral(interaction, format_issue(check, self.lang))
+            return
 
         if missing:
             embed = await _channel_permission_warning_embed(channel, interaction.guild, interaction.client.user.id, False, self.lang)

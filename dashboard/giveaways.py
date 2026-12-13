@@ -6,6 +6,7 @@ from cogs.giveaways import MAX_WINNERS, post_giveaway
 from cogs.utils import get_lang
 from database import db_giveaways, db_settings
 from .registry import register_action, get_bot, parse_id, DashCtx, DashboardError
+from .access import channel_name, require_channel_access
 
 MAX_PRIZE_LENGTH = 200
 MAX_DESCRIPTION_LENGTH = 2000
@@ -15,8 +16,8 @@ def _iso_utc(dt: datetime) -> str:
     """Naive UTC-Datetime aus der DB -> ISO-String mit 'Z'."""
     return dt.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z")
 
-def _serialize(guild: discord.Guild, g: dict) -> dict:
-    channel = guild.get_channel(g["channel_id"])
+def _serialize(ctx: DashCtx, g: dict) -> dict:
+    channel = ctx.guild.get_channel(g["channel_id"])
     return {
         "id": g["id"],
         "prize": g["prize"],
@@ -25,20 +26,20 @@ def _serialize(guild: discord.Guild, g: dict) -> dict:
         "participant_count": g["participant_count"],
         "end_time": _iso_utc(g["end_time"]),
         "channel_id": str(g["channel_id"]),
-        "channel_name": channel.name if channel else None,
+        "channel_name": channel_name(ctx, channel),
         "message_url": f"https://discord.com/channels/{g['guild_id']}/{g['channel_id']}/{g['message_id']}",
     }
 
 @register_action("giveaways", "list")
 async def list_giveaways(ctx: DashCtx) -> dict:
-    guild, guild_id = ctx.guild, ctx.guild_id
+    guild_id = ctx.guild_id
     active, history = await asyncio.gather(
         db_giveaways.get_giveaways_overview(guild_id, running=True),
         db_giveaways.get_giveaways_overview(guild_id, running=False, limit=HISTORY_LIMIT),
     )
     return {
-        "active": [_serialize(guild, g) for g in active],
-        "history": [_serialize(guild, g) for g in history],
+        "active": [_serialize(ctx, g) for g in active],
+        "history": [_serialize(ctx, g) for g in history],
         "limits": {
             "max_prize": MAX_PRIZE_LENGTH,
             "max_description": MAX_DESCRIPTION_LENGTH,
@@ -69,6 +70,7 @@ async def create_giveaway(ctx: DashCtx) -> dict:
     channel = guild.get_channel(parse_id(payload.get("channel_id"), "Ungültiger Channel"))
     if not isinstance(channel, discord.TextChannel):
         raise DashboardError("dash_err_text_channel_invalid")
+    require_channel_access(ctx, channel)
     perms = channel.permissions_for(guild.me)
     if not (perms.view_channel and perms.send_messages and perms.embed_links):
         raise DashboardError("dash_err_no_embed_permission")

@@ -42,6 +42,17 @@ class InvalidRequest(DashboardError):
         super().__init__("dash_err_invalid_request")
         self.detail = detail
 
+class RenderedError(DashboardError):
+    """Fehler mit schon übersetztem Text, z. B. issue_text(check, ctx.lang) aus systems/hierarchy.
+    Statt ValueError: Ein ValueError ist ein Programmfehler, sein Text geht nicht an den Admin."""
+
+    def __init__(self, text: str):
+        super().__init__("")   # kein Übersetzungs-Key: der Text ist schon übersetzt
+        self.text = text
+
+    def render(self, lang: dict[str, str]) -> str:
+        return self.text
+
 ModuleHandler = Callable[[DashCtx], Awaitable[dict]]
 
 _MODULE_ACTIONS: dict[str, dict[str, ModuleHandler]] = {}

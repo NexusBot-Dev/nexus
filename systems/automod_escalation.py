@@ -97,6 +97,14 @@ _UNSET = object()
 
 async def update(guild: discord.Guild, *, enabled=_UNSET, steps=_UNSET) -> dict:
     """Einstellungen prüfen und speichern. Wirft automod_rules.SettingsError."""
+    new_enabled, new_steps = await resolve(guild, enabled=enabled, steps=steps)
+    await db_automod.save_escalation(guild.id, new_enabled, new_steps)
+    return await read(guild)
+
+
+async def resolve(guild: discord.Guild, *, enabled=_UNSET, steps=_UNSET) -> tuple[bool, list[dict]]:
+    """Neuer Stand (enabled, steps) nach dieser Änderung, geprüft, aber nicht gespeichert — damit sich vorher
+    feststellen lässt, ob der User die Strafen darf (systems/hierarchy.can_set_escalation)."""
     SettingsError = automod_rules.SettingsError
     automod_rules.require_v2(guild.id)
     current = await db_automod.get_escalation(guild.id)
@@ -115,9 +123,7 @@ async def update(guild: discord.Guild, *, enabled=_UNSET, steps=_UNSET) -> dict:
             raise SettingsError("dash_err_am_escalation_too_many_steps", max=limit)
     if new_enabled and not new_steps:
         raise SettingsError("dash_err_am_escalation_no_steps")
-
-    await db_automod.save_escalation(guild.id, new_enabled, new_steps)
-    return await read(guild)
+    return new_enabled, new_steps
 
 
 # ─── Verstoß verarbeiten ─────────────────────────────────────────────────────

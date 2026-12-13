@@ -21,7 +21,7 @@ import discord
 from dataclasses import dataclass
 from datetime import datetime, timedelta, UTC
 from cogs.utils import get_lang
-from config import DEV_GUILD_ID
+from config import settings
 from database import db_content_blocks, db_limits, db_settings, db_stream_alerts, db_stream_schedule
 from emojis import NexusEmojis
 from systems import schedule_banner, schedule_images, twitch_api
@@ -50,7 +50,7 @@ ERR_DISCORD = "discord_error"
 def is_available(guild_id: int) -> bool:
     """Ohne Freigabe nur auf dem Dev-Server — anderswo lässt sich nichts einschalten, und der Abgleich
     räumt dort Events ab, falls vorher schon jemand eingeschaltet hat."""
-    return RELEASED or guild_id == DEV_GUILD_ID
+    return RELEASED or guild_id == settings().dev_guild_id
 
 
 # Bildquelle pro Streamer (stream_schedule_sync.image_source)

@@ -1,5 +1,6 @@
 """Aussehen von Willkommens-, Boost- und Abschiedsnachrichten (greeting_settings) fürs Dashboard."""
 from .registry import register_action, DashCtx, DashboardError, InvalidRequest
+from .access import raise_if_denied
 from database import db_greetings
 from systems import greeting
 from systems.premium import is_premium
@@ -35,6 +36,7 @@ async def set_style(ctx: DashCtx) -> dict:
     kind = payload.get("kind")
     if kind not in db_greetings.KINDS:
         raise InvalidRequest("kind muss welcome, boost oder goodbye sein")
+    raise_if_denied(ctx, await greeting.can_change_greeting(ctx.guild, ctx.actor, kind))
 
     fields: dict = {}
     if "style" in payload:

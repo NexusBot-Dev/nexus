@@ -3,7 +3,7 @@ import logging
 from datetime import datetime
 
 import aiohttp
-from config import YOUTUBE_API_KEY
+from config import settings
 from systems.platform_registry import register_platform, PlatformHandler
 
 log = logging.getLogger(__name__)
@@ -41,7 +41,7 @@ def normalize_youtube_input(raw: str) -> str | None:
     return None
 
 async def _api_get(endpoint: str, params: dict) -> dict:
-    params = {**params, "key": YOUTUBE_API_KEY}
+    params = {**params, "key": settings().youtube_api_key}
     async with aiohttp.ClientSession() as session:
         async with session.get(f"{API_BASE}/{endpoint}", params=params) as resp:
             try:

@@ -7,7 +7,7 @@ import pytest
 
 from cogs.help import MODULE_INFO
 from cogs.stream_alerts import StreamAlerts
-from config import PREMIUM_SKU_ID
+from config import settings
 from database import db_stream_alerts, db_stream_schedule
 from emojis import NexusEmojis
 from systems import stream_schedule
@@ -170,7 +170,7 @@ async def test_free_zweiter_streamer_zeigt_premium_hinweis(cog, guild, twitch):
     [upsell] = interaction.sent
     assert upsell["embed"].title == f"{NexusEmojis.PREMIUM} " + t("premium_upsell_stream_schedule_limit_title")
     assert upsell["embed"].description == t("premium_upsell_stream_schedule_limit_desc", limit=1, max=5)
-    assert any(getattr(b, "sku_id", None) == PREMIUM_SKU_ID for b in upsell["view"].children)
+    assert any(getattr(b, "sku_id", None) == settings().premium_sku_id for b in upsell["view"].children)
     assert len(interaction.edits) == 1   # die Übersicht bleibt und wird aktualisiert
 
     await set_premium(guild)

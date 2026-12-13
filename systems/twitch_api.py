@@ -3,7 +3,7 @@ from datetime import datetime, UTC
 import logging
 import aiohttp
 import re
-from config import TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET
+from config import settings
 from systems.platform_registry import register_platform, PlatformHandler
 
 log = logging.getLogger(__name__)
@@ -13,6 +13,7 @@ API_BASE  = "https://api.twitch.tv/helix"
 TWITCH_USERNAME_PATTERN = re.compile(r"^[a-zA-Z0-9_]{4,25}$")
 CALLBACK_URL = "https://hooks.trynexus.de/webhooks/twitch"
 SCHEDULE_MAX_PAGES = 4   # je 25 Termine — reicht auch bei mehreren Streams am Tag für zwei Wochen
+EVENTSUB_MAX_PAGES = 200   # je 100 Abos; mehr erlaubt Twitch einer App ohnehin nicht (Kosten-Limit)
 
 _app_token: str | None = None
 _token_expires_at: float = 0.0
@@ -20,6 +21,14 @@ _token_expires_at: float = 0.0
 # Verhindert, dass mehrere gleichzeitige Requests parallel je einen neuen Token holen
 import asyncio
 _token_lock = asyncio.Lock()
+
+class TwitchApiError(RuntimeError):
+    """Fehlerantwort der Helix-API beim Schreiben. status: HTTP-Status (z. B. 409 = Abo gibt es schon)."""
+
+    def __init__(self, status: int, body):
+        super().__init__(f"Twitch-API-Fehler ({status}): {body}")
+        self.status = status
+
 
 def normalize_twitch_input(raw: str) -> str | None:
     value = raw.strip()
@@ -31,16 +40,14 @@ def normalize_twitch_input(raw: str) -> str | None:
     return value
 
 async def _twitch_create_subscriptions(broadcaster_id: str) -> dict:
-    from config import TWITCH_WEBHOOK_SECRET
-    online_id = await create_eventsub_subscription("stream.online", broadcaster_id, CALLBACK_URL, TWITCH_WEBHOOK_SECRET)
-    offline_id = await create_eventsub_subscription("stream.offline", broadcaster_id, CALLBACK_URL, TWITCH_WEBHOOK_SECRET)
+    online_id = await create_eventsub_subscription("stream.online", broadcaster_id, CALLBACK_URL, settings().twitch_webhook_secret)
+    offline_id = await create_eventsub_subscription("stream.offline", broadcaster_id, CALLBACK_URL, settings().twitch_webhook_secret)
     return {"online_id": online_id, "offline_id": offline_id,
             "update_id": await _optional_update_subscription(broadcaster_id)}
 
 async def _twitch_create_update_subscription(broadcaster_id: str) -> str:
     """Titel-/Kategorie-Änderungen (channel.update, Version 2: ohne Freigabe durch den Streamer)."""
-    from config import TWITCH_WEBHOOK_SECRET
-    return await create_eventsub_subscription("channel.update", broadcaster_id, CALLBACK_URL, TWITCH_WEBHOOK_SECRET,
+    return await create_eventsub_subscription("channel.update", broadcaster_id, CALLBACK_URL, settings().twitch_webhook_secret,
                                               version="2")
 
 async def _optional_update_subscription(broadcaster_id: str) -> str | None:
@@ -55,8 +62,8 @@ async def _fetch_new_token(session: aiohttp.ClientSession) -> str:
     async with session.post(
         TOKEN_URL,
         data={
-            "client_id": TWITCH_CLIENT_ID,
-            "client_secret": TWITCH_CLIENT_SECRET,
+            "client_id": settings().twitch_client_id,
+            "client_secret": settings().twitch_client_secret,
             "grant_type": "client_credentials",
         },
     ) as resp:
@@ -94,7 +101,7 @@ async def helix_get(endpoint: str, params: dict) -> dict:
     """Generischer GET-Helper gegen die Helix-API mit automatischem Token-Handling."""
     token = await get_app_token()
     headers = {
-        "Client-Id": TWITCH_CLIENT_ID,
+        "Client-Id": settings().twitch_client_id,
         "Authorization": f"Bearer {token}",
     }
     async with aiohttp.ClientSession() as session:
@@ -114,7 +121,7 @@ async def helix_get(endpoint: str, params: dict) -> dict:
 async def helix_post(endpoint: str, json_body: dict) -> dict:
     token = await get_app_token()
     headers = {
-        "Client-Id": TWITCH_CLIENT_ID,
+        "Client-Id": settings().twitch_client_id,
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
     }
@@ -127,17 +134,17 @@ async def helix_post(endpoint: str, json_body: dict) -> dict:
                 async with session.post(f"{API_BASE}/{endpoint}", json=json_body, headers=headers) as retry_resp:
                     body = await retry_resp.json()
                     if retry_resp.status >= 400:
-                        raise RuntimeError(f"Twitch-API-Fehler ({retry_resp.status}): {body}")
+                        raise TwitchApiError(retry_resp.status, body)
                     return body
             body = await resp.json()
             if resp.status >= 400:
-                raise RuntimeError(f"Twitch-API-Fehler ({resp.status}): {body}")
+                raise TwitchApiError(resp.status, body)
             return body
 
 async def helix_delete(endpoint: str, params: dict) -> None:
     token = await get_app_token()
     headers = {
-        "Client-Id": TWITCH_CLIENT_ID,
+        "Client-Id": settings().twitch_client_id,
         "Authorization": f"Bearer {token}",
     }
     async with aiohttp.ClientSession() as session:
@@ -164,6 +171,21 @@ async def create_eventsub_subscription(sub_type: str, broadcaster_id: str, callb
 
 async def delete_eventsub_subscription(subscription_id: str):
     await helix_delete("eventsub/subscriptions", {"id": subscription_id})
+
+async def list_eventsub_subscriptions(user_id: str | None = None) -> list[dict]:
+    """Alle EventSub-Abos dieser App in jedem Status (enabled, notification_failures_exceeded, …), mit user_id nur
+    die eines Streamers. Twitch liefert 100 pro Seite. Wirft, statt eine unvollständige Liste zurückzugeben —
+    der Abgleich würde sonst vorhandene Abos für fehlend halten."""
+    params = {"user_id": user_id} if user_id else {}
+    subscriptions: list[dict] = []
+    for _ in range(EVENTSUB_MAX_PAGES):
+        body = await helix_get("eventsub/subscriptions", params)
+        subscriptions.extend(body.get("data") or [])
+        cursor = (body.get("pagination") or {}).get("cursor")
+        if not cursor:
+            return subscriptions
+        params = {**params, "after": cursor}
+    raise RuntimeError(f"Mehr als {EVENTSUB_MAX_PAGES} Seiten EventSub-Abos — Liste unvollständig.")
 
 async def _force_refresh():
     global _app_token, _token_expires_at

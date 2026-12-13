@@ -2,6 +2,8 @@
 edit-message, delete-message). Beide Bereiche teilen sich die Tabelle greeting_messages (Spalte kind)."""
 import asyncio
 from .registry import register_action, parse_id, DashCtx, DashboardError
+from .access import raise_if_denied
+from systems import greeting
 from database import db_greetings, db_limits
 from systems.premium import is_premium
 
@@ -40,6 +42,7 @@ def _register(module: str, kind: str, limit_key: str) -> None:
     @register_action(module, "add-message")
     async def add_message(ctx: DashCtx) -> dict:
         text = _text(ctx.payload)
+        raise_if_denied(ctx, await greeting.can_change_greeting(ctx.guild, ctx.actor, kind))
         count = await db_greetings.count_messages(ctx.guild_id, kind)
         limit = await db_limits.get_limit(ctx.guild_id, limit_key, await is_premium(ctx.guild_id))
         if count >= limit:
@@ -51,6 +54,7 @@ def _register(module: str, kind: str, limit_key: str) -> None:
     async def edit_message(ctx: DashCtx) -> dict:
         message_id = parse_id(ctx.payload.get("message_id"), "message_id wird benötigt")
         text = _text(ctx.payload)
+        raise_if_denied(ctx, await greeting.can_change_greeting(ctx.guild, ctx.actor, kind))
         if not await db_greetings.update_message(ctx.guild_id, kind, message_id, text):
             raise DashboardError("dash_err_message_not_found")
         return {"id": message_id, "message": text}
@@ -58,6 +62,7 @@ def _register(module: str, kind: str, limit_key: str) -> None:
     @register_action(module, "delete-message")
     async def delete_message(ctx: DashCtx) -> dict:
         message_id = parse_id(ctx.payload.get("message_id"), "message_id wird benötigt")
+        raise_if_denied(ctx, await greeting.can_change_greeting(ctx.guild, ctx.actor, kind))
         if not await db_greetings.delete_message(ctx.guild_id, kind, message_id):
             raise DashboardError("dash_err_message_not_found")
         return {"id": message_id}

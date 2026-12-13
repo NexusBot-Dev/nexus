@@ -1,8 +1,8 @@
 import copy
 
-import aiomysql
-import database.database as db
 from cachetools import TTLCache
+
+from database.query import connection, execute, fetch_value
 
 DEFAULT_TIMEOUT_DAYS = 7
 MAX_TIMEOUT_DAYS = 28   # Discord begrenzt Timeouts auf 28 Tage
@@ -41,18 +41,15 @@ async def get_honeypot_settings(guild_id: int) -> dict:
     if cached is not None:
         return copy.deepcopy(cached)
 
-    async with db.pool.acquire() as conn:
-        async with conn.cursor(aiomysql.DictCursor) as cur:
-            await cur.execute(_SELECT, (guild_id,))
-            row = await cur.fetchone()
-            if row is None:
-                await cur.execute(
-                    """INSERT INTO honeypot_settings (guild_id) VALUES (%s)
-                       ON DUPLICATE KEY UPDATE guild_id = guild_id""",
-                    (guild_id,),
-                )
-                await cur.execute(_SELECT, (guild_id,))
-                row = await cur.fetchone()
+    async with connection() as conn:
+        row = await conn.fetch_one(_SELECT, (guild_id,))
+        if row is None:
+            await conn.execute(
+                """INSERT INTO honeypot_settings (guild_id) VALUES (%s)
+                   ON DUPLICATE KEY UPDATE guild_id = guild_id""",
+                (guild_id,),
+            )
+            row = await conn.fetch_one(_SELECT, (guild_id,))
 
     row = row or dict(_DEFAULT_ROW)
     _cache[guild_id] = copy.deepcopy(row)
@@ -82,34 +79,24 @@ async def update_honeypot_settings(guild_id: int, **fields) -> dict:
     columns = ", ".join(f"`{key}` = %s" for key in fields)
     values = list(fields.values()) + [guild_id]
 
-    async with db.pool.acquire() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                f"UPDATE honeypot_settings SET {columns} WHERE guild_id = %s",
-                values,
-            )
+    await execute(f"UPDATE honeypot_settings SET {columns} WHERE guild_id = %s", values)
 
     _cache.pop(guild_id, None)
     return await get_honeypot_settings(guild_id)
 
 async def increment_catches(guild_id: int) -> int:
     """Zählt einen Fang atomar hoch und gibt den neuen Stand zurück."""
-    async with db.pool.acquire() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                """INSERT INTO honeypot_settings (guild_id, catches) VALUES (%s, 1)
-                   ON DUPLICATE KEY UPDATE catches = catches + 1""",
-                (guild_id,),
-            )
-            await cur.execute("SELECT catches FROM honeypot_settings WHERE guild_id = %s", (guild_id,))
-            (total,) = await cur.fetchone()
+    async with connection() as conn:
+        await conn.execute(
+            """INSERT INTO honeypot_settings (guild_id, catches) VALUES (%s, 1)
+               ON DUPLICATE KEY UPDATE catches = catches + 1""",
+            (guild_id,),
+        )
+        total = await conn.fetch_value("SELECT catches FROM honeypot_settings WHERE guild_id = %s", (guild_id,))
     _cache.pop(guild_id, None)
     return int(total)
 
 async def get_total_catches() -> int:
     """Summe aller Fänge über alle Server (z. B. für /info oder die Website)."""
-    async with db.pool.acquire() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute("SELECT COALESCE(SUM(catches), 0) FROM honeypot_settings")
-            (total,) = await cur.fetchone()
+    total = await fetch_value("SELECT COALESCE(SUM(catches), 0) FROM honeypot_settings")
     return int(total)

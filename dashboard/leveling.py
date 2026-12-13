@@ -1,6 +1,7 @@
 import asyncio
 import discord
-from .registry import register_action, DashCtx, DashboardError, InvalidRequest
+from .registry import register_action, DashCtx, DashboardError, InvalidRequest, RenderedError
+from .access import can_view, hidden_channel_name, require_channel_access
 from database import db_levels
 from systems.hierarchy import can_use_channel, can_grant_role, issue_text
 from .health import plain_mentions
@@ -10,13 +11,17 @@ from systems.exp_system import CHAT_XP_MAX, xp_range_error
 MAX_EXCLUDED = 25
 _EXCLUDABLE = (discord.TextChannel, discord.ForumChannel, discord.VoiceChannel, discord.CategoryChannel)
 
-def _exclude_target(ch) -> dict:
-    return {
+def _exclude_target(ctx: DashCtx, ch) -> dict:
+    category = getattr(ch, "category", None)
+    target = {
         "id": str(ch.id),
         "name": ch.name,
         "type": "category" if isinstance(ch, discord.CategoryChannel) else "channel",
-        "category": ch.category.name if getattr(ch, "category", None) else None,
+        "category": category.name if category and can_view(ctx, category) else None,
     }
+    if not can_view(ctx, ch):
+        target.update(name=hidden_channel_name(ctx), category=None, hidden=True)
+    return target
 
 @register_action("leveling", "get-excluded")
 async def get_excluded(ctx: DashCtx) -> dict:
@@ -24,7 +29,7 @@ async def get_excluded(ctx: DashCtx) -> dict:
 
     excluded = await db_levels.get_excluded_channels(guild_id)
     excluded_roles = await db_levels.get_excluded_roles(guild_id)
-    targets = [_exclude_target(c) for c in (*guild.categories, *guild.text_channels, *guild.forums, *guild.voice_channels)]
+    targets = [_exclude_target(ctx, c) for c in (*guild.categories, *guild.text_channels, *guild.forums, *guild.voice_channels)]
     known = {t["id"] for t in targets}
     return {
         # Gelöschte Channels und Rollen werden ausgeblendet und beim nächsten Speichern entfernt
@@ -106,7 +111,7 @@ async def set_role(ctx: DashCtx) -> dict:
         raise DashboardError("dash_err_role_gone")
 
     if not (check := can_grant_role(guild, role, ctx.actor)):
-        raise ValueError(plain_mentions(guild, issue_text(check, ctx.lang)))
+        raise RenderedError(plain_mentions(guild, issue_text(check, ctx.lang), viewer=ctx.actor, lang=ctx.lang))
 
     await db_levels.set_level_role(guild_id, level, int(role_id))
     return {"level": level, "role_id": role_id, "role_name": role.name, "role_color": f"#{role.color.value:06x}" if role.color.value else "#94a3b8"}
@@ -177,6 +182,7 @@ async def set_levelup_channel(ctx: DashCtx) -> dict:
     channel = guild.get_channel(int(channel_id))
     if not isinstance(channel, discord.TextChannel):
         raise DashboardError("dash_err_text_channel_invalid")
+    require_channel_access(ctx, channel)
     if not can_use_channel(channel, "send_messages", "embed_links"):
         raise DashboardError("dash_err_no_embed_permission")
 

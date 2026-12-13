@@ -1,6 +1,6 @@
 import logging
 import aiomysql
-from config import DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD
+from config import settings
 
 log = logging.getLogger(__name__)
 
@@ -8,12 +8,13 @@ pool: aiomysql.Pool | None = None
 
 async def init_pool():
     global pool
+    s = settings()
     pool = await aiomysql.create_pool(
-        host=DB_HOST,
-        port=DB_PORT,
-        db=DB_NAME,
-        user=DB_USER,
-        password=DB_PASSWORD,
+        host=s.db_host,
+        port=s.db_port,
+        db=s.db_name,
+        user=s.db_user,
+        password=s.db_password,
         autocommit=True,
         minsize=5,
         maxsize=50,

@@ -4,12 +4,12 @@ Aufruf im Projektordner:  python3 tools/check_imports.py
 Exit-Code 1 bei Fehlern. Startet keinen Bot und verbindet sich mit nichts.
 
 Braucht die Pakete aus requirements.txt. Fehlende Umgebungsvariablen und Secret-Dateien aus config.py
-werden mit Platzhaltern belegt (nur für diesen Prozess) — vorhandene Werte bleiben unangetastet.
+(config.SECRET_FILES, config.ENV_VARS) werden mit Platzhaltern belegt (nur für diesen Prozess) — vorhandene
+Werte bleiben unangetastet.
 """
 import importlib
 import os
 import pathlib
-import re
 import sys
 import tempfile
 import traceback
@@ -18,13 +18,17 @@ ROOT = pathlib.Path.cwd()
 sys.path.insert(0, str(ROOT))
 PACKAGES = ("database", "systems", "dashboard", "integrations", "cogs", "lists")
 
-config_source = (ROOT / "config.py").read_text(encoding="utf-8")
+for name in ("NEXUS_COLOR", "NEXUS_FOOTER"):   # wie bisher "1" — vor dem Import, config liest sie sofort
+    os.environ.setdefault(name, "1")
+
+import config  # noqa: E402  Secrets und übrige Umgebungswerte liest config erst bei settings()
+
 placeholder = pathlib.Path(tempfile.mkdtemp(prefix="nexus-check-")) / "secret"
 placeholder.write_text("placeholder")
-for name in re.findall(r'_read_secret\(\s*"([A-Z0-9_]+)"', config_source):
-    os.environ.setdefault(name, str(placeholder))
-for name in re.findall(r'os\.(?:environ\[|environ\.get\(|getenv\()\s*"([A-Z0-9_]+)"', config_source):
-    os.environ.setdefault(name, "1")   # IDs, Ports usw.: eine Zahl passt überall
+for env_var, _ in config.SECRET_FILES.values():
+    os.environ.setdefault(env_var, str(placeholder))
+for env_var, _ in config.ENV_VARS.values():
+    os.environ.setdefault(env_var, "1")   # IDs, Ports usw.: eine Zahl passt überall
 
 modules = [
     f"{package}.{path.stem}"

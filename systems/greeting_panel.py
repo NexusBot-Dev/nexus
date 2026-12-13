@@ -8,7 +8,8 @@ import discord
 from database import db_greetings
 from systems import greeting
 from systems.premium import is_premium
-from systems.ui import NexusModal, NexusView, error_msg
+from systems.ui import NexusModal, NexusView, error_msg, send_ephemeral
+from systems.hierarchy import format_issue
 
 
 def _on_off(lang: dict, value: bool) -> str:
@@ -154,6 +155,9 @@ class StyleView(NexusView):
 
     async def save(self, interaction: discord.Interaction, **fields) -> None:
         """Speichern und das Panel in derselben Nachricht aktualisieren (auch aus dem Modal heraus)."""
+        if not (check := await greeting.can_change_greeting(interaction.guild, interaction.user, self.kind)):
+            await send_ephemeral(interaction, format_issue(check, self.lang))
+            return
         self.style = await db_greetings.set_style(self.guild_id, self.kind, **fields)
         self._refresh()
         await interaction.response.edit_message(embed=await self.embed(), view=self)

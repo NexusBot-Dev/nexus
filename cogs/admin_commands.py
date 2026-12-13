@@ -10,7 +10,8 @@ from config import NEXUS_COLOR
 from emojis import NexusEmojis
 from translations import TRANSLATIONS
 from systems.premium import is_premium
-from systems.ui import NexusView, NexusModal, error_msg, with_emoji
+from systems.ui import NexusView, NexusModal, error_msg, send_ephemeral, with_emoji
+from systems.hierarchy import can_set_setting_channel, format_issue
 from systems.premium_ui import send_upsell
 
 ALL_TIMEZONES = sorted(list(zoneinfo.available_timezones()))
@@ -356,6 +357,13 @@ class ChannelSelectView(NexusView):
     async def select_channel(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
         await interaction.response.defer()
         channel = select.values[0]
+        # Wie im Dashboard: im neuen Channel selbst können, was Nexus dort tut; Log-Ziele nur umleiten, wenn man die
+        # Logs am bisherigen Ort lesen kann (systems/hierarchy.can_set_setting_channel)
+        stored = await db_settings.get_guild(interaction.guild_id) or {}
+        target = interaction.guild.get_channel(channel.id)
+        if not (check := can_set_setting_channel(interaction.guild, interaction.user, self.setting_key, target, stored)):
+            await send_ephemeral(interaction, format_issue(check, self.lang))
+            return
         await db_settings.update_guild(interaction.guild_id, **{self.setting_key: channel.id})
         self.stop()
         await interaction.edit_original_response(

@@ -1,6 +1,7 @@
 import logging
 import discord
-import database.database as db
+from database import db_premium
+from database.query import transaction
 from dataclasses import dataclass
 from datetime import datetime, timedelta, UTC
 from cachetools import TTLCache
@@ -52,39 +53,26 @@ async def is_premium(guild_id: int) -> bool:
         return cached
 
     # 2. Datenbank abfragen
-    async with db.pool.acquire() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                "SELECT expires_at FROM premium WHERE guild_id = %s",
-                (guild_id,)
-            )
-            row = await cur.fetchone()
+    row = await db_premium.get(guild_id)
+    if row is None:
+        res = False
+    elif row["expires_at"] is None:
+        res = True  # Kein Ablaufdatum = Lifetime / Unbegrenzt aktiv
+    else:
+        # Sicherstellen, dass expires_at timezone-aware in UTC verglichen wird
+        res = _as_utc(row["expires_at"]) > datetime.now(UTC)
 
-            if row is None:
-                res = False
-            elif row[0] is None:
-                res = True  # Kein Ablaufdatum = Lifetime / Unbegrenzt aktiv
-            else:
-                expires_at = row[0]
-                # Sicherstellen, dass expires_at timezone-aware in UTC verglichen wird
-                if expires_at.tzinfo is None:
-                    expires_at = expires_at.replace(tzinfo=UTC)
-                res = expires_at > datetime.now(UTC)
-
-            _premium_cache[guild_id] = res
-            return res
+    _premium_cache[guild_id] = res
+    return res
 
 async def get_premium_info(guild_id: int) -> PremiumInfo | None:
     """Liefert Quelle und Ablauf des Premiums (für Support/Dashboard). None = nie Premium gehabt."""
-    async with db.pool.acquire() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute("SELECT expires_at, source FROM premium WHERE guild_id = %s", (guild_id,))
-            row = await cur.fetchone()
+    row = await db_premium.get(guild_id)
     if row is None:
         return None
-    expires_at = _as_utc(row[0])
+    expires_at = _as_utc(row["expires_at"])
     active = expires_at is None or expires_at > datetime.now(UTC)
-    return PremiumInfo(active=active, expires_at=expires_at, source=row[1])
+    return PremiumInfo(active=active, expires_at=expires_at, source=row["source"])
 
 async def set_premium_from_discord(
     bot: discord.Client,
@@ -98,19 +86,7 @@ async def set_premium_from_discord(
     now = datetime.now(UTC)
     expires_at = entitlement.ends_at
 
-    async with db.pool.acquire() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                """
-                INSERT INTO premium (guild_id, expires_at, source, updated_at)
-                VALUES (%s, %s, 'discord', %s)
-                ON DUPLICATE KEY UPDATE
-                    expires_at = VALUES(expires_at),
-                    source = VALUES(source),
-                    updated_at = VALUES(updated_at)
-                """,
-                (guild_id, expires_at, now)
-            )
+    await db_premium.upsert(guild_id, expires_at, "discord", now)
 
     # Cache erst NACH dem Schreiben verwerfen, sonst kann ein paralleler is_premium() den alten Stand neu cachen
     invalidate_cache(guild_id)
@@ -122,45 +98,25 @@ async def grant_premium_until(
     bot, guild_id, expires_at, source, reason, stack: bool = False,
 ) -> GrantResult:
     now = datetime.now(UTC)
-    async with db.pool.acquire() as conn:
-        await conn.begin()
-        try:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "SELECT expires_at, source FROM premium WHERE guild_id = %s FOR UPDATE",
-                    (guild_id,),
-                )
-                row = await cur.fetchone()
+    async with transaction() as tx:
+        row = await db_premium.get_for_update(tx, guild_id)
 
-                if row is not None:
-                    existing = _as_utc(row[0])
-                    skip = False
-                    if existing is None:
-                        skip = True  # unbegrenzt (laufendes Abo): nichts zu verschenken
-                    elif stack:
-                        if existing > now:
-                            expires_at = existing + (expires_at - now)  # obendrauf
-                    elif _existing_wins(row[0], expires_at, now):
-                        skip = True
-                    if skip:
-                        await conn.commit()
-                        log.info("Premium-Vergabe für Guild %s übersprungen (bestehend: %s bis %s). Grund der Vergabe: %s",
-                                 guild_id, row[1], row[0], reason)
-                        return GrantResult(applied=False, expires_at=existing, source=row[1])
+        if row is not None:
+            existing = _as_utc(row["expires_at"])
+            skip = False
+            if existing is None:
+                skip = True  # unbegrenzt (laufendes Abo): nichts zu verschenken
+            elif stack:
+                if existing > now:
+                    expires_at = existing + (expires_at - now)  # obendrauf
+            elif _existing_wins(row["expires_at"], expires_at, now):
+                skip = True
+            if skip:
+                log.info("Premium-Vergabe für Guild %s übersprungen (bestehend: %s bis %s). Grund der Vergabe: %s",
+                         guild_id, row["source"], row["expires_at"], reason)
+                return GrantResult(applied=False, expires_at=existing, source=row["source"])
 
-                await cur.execute(
-                    """INSERT INTO premium (guild_id, expires_at, source, updated_at)
-                       VALUES (%s, %s, %s, %s)
-                       ON DUPLICATE KEY UPDATE
-                           expires_at = VALUES(expires_at),
-                           source = VALUES(source),
-                           updated_at = VALUES(updated_at)""",
-                    (guild_id, expires_at, source, now),
-                )
-            await conn.commit()
-        except Exception:
-            await conn.rollback()
-            raise
+        await db_premium.upsert(guild_id, expires_at, source, now, tx=tx)
 
     invalidate_cache(guild_id)
     log.info("Premium für Guild %s gesetzt (Quelle: %s). Läuft ab: %s. Grund: %s", guild_id, source, expires_at, reason)
@@ -184,13 +140,7 @@ async def remove_premium(bot: discord.Client, guild_id: int, reason: str = "Abo 
     Betrifft NUR source='discord' — Gift/Manual laufen über ihr eigenes expires_at."""
     now = datetime.now(UTC)
 
-    async with db.pool.acquire() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                "UPDATE premium SET expires_at = %s, updated_at = %s WHERE guild_id = %s AND source = 'discord'",
-                (now, now, guild_id)
-            )
-            changed = cur.rowcount
+    changed = await db_premium.end_discord(guild_id, now)
 
     invalidate_cache(guild_id)
     if changed:
@@ -200,31 +150,11 @@ async def remove_premium(bot: discord.Client, guild_id: int, reason: str = "Abo 
 
 async def set_discord_period_end(bot, guild_id, expires_at, reason) -> bool:
     now = datetime.now(UTC)
-    async with db.pool.acquire() as conn:
-        await conn.begin()
-        try:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "SELECT expires_at, source FROM premium WHERE guild_id = %s FOR UPDATE",
-                    (guild_id,),
-                )
-                row = await cur.fetchone()
-                if row and row[1] != "discord" and _existing_wins(row[0], expires_at, now):
-                    await conn.commit()
-                    return False
-                await cur.execute(
-                    """INSERT INTO premium (guild_id, expires_at, source, updated_at)
-                       VALUES (%s, %s, 'discord', %s)
-                       ON DUPLICATE KEY UPDATE
-                           expires_at = VALUES(expires_at),
-                           source = 'discord',
-                           updated_at = VALUES(updated_at)""",
-                    (guild_id, expires_at, now),
-                )
-            await conn.commit()
-        except Exception:
-            await conn.rollback()
-            raise
+    async with transaction() as tx:
+        row = await db_premium.get_for_update(tx, guild_id)
+        if row and row["source"] != "discord" and _existing_wins(row["expires_at"], expires_at, now):
+            return False   # längeres Gift/Manual-Premium bleibt — nichts geschrieben
+        await db_premium.upsert(guild_id, expires_at, "discord", now, tx=tx)
 
     invalidate_cache(guild_id)
     log.info("Premium-Ablauf für Guild %s auf %s gesetzt. Grund: %s", guild_id, expires_at, reason)
@@ -285,16 +215,7 @@ async def sync_entitlements(bot: discord.Client) -> int:
         if entitlement.guild_id is not None:
             active_guild_ids.add(entitlement.guild_id)
 
-    async with db.pool.acquire() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                """SELECT guild_id FROM premium
-                   WHERE source = 'discord'
-                   AND (expires_at IS NULL OR expires_at > NOW())"""
-            )
-            db_discord_premium_guild_ids = {row[0] for row in await cur.fetchall()}
-
-    stale = db_discord_premium_guild_ids - active_guild_ids
+    stale = await db_premium.active_discord_guild_ids() - active_guild_ids
     for guild_id in stale:
         await remove_premium(bot, guild_id, reason="Tägl. Entitlement-Abgleich: kein aktives Discord-Abo mehr gefunden")
 

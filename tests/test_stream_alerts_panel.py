@@ -405,6 +405,19 @@ async def test_ping_rolle_everyone_und_integration_nicht(cog, sa):
     assert await db_stream_alerts.get_ping_roles(sa.id) == {}
 
 
+async def test_nicht_pingbare_rolle_nur_wer_sie_selbst_pingen_darf(cog, sa):
+    """Sonst ließe sich über Nexus eine Rolle massenhaft anpingen, die man selbst nicht erwähnen darf."""
+    sa.ping.mentionable = False
+    ping = await open_ping(cog, sa)
+    interaction = FakeInteraction(sa)
+    interaction.user = sa.moderator   # „Server verwalten“, aber nicht „alle Rollen erwähnen“
+    ping["view"].select_role._values = [sa.ping]
+    await ping["view"].select_role.callback(interaction)
+    assert interaction.sent[-1]["content"] == f"{NexusEmojis.ERROR} " + t(
+        "perm_issue_ping_role_not_mentionable", subject=sa.ping.mention, perms="`Mention Everyone`")
+    assert await db_stream_alerts.get_ping_roles(sa.id) == {}
+
+
 async def test_ping_rolle_je_plattform_mit_premium(cog, sa):
     await set_premium(sa)
     ping = await open_ping(cog, sa)

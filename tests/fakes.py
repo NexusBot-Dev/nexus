@@ -165,6 +165,11 @@ class FakeMember:
         perms = discord.Permissions(value)
         return discord.Permissions.all() if perms.administrator else perms
 
+    timed_out_until = None
+
+    def is_timed_out(self) -> bool:
+        return self.timed_out_until is not None and self.timed_out_until > discord.utils.utcnow()
+
     async def timeout(self, until, *, reason=None):
         """Wie discord.Member.timeout: Discord lehnt ein Ende nach mehr als 28 Tagen ab."""
         if until is not None and until - discord.utils.utcnow() > timedelta(days=28):
@@ -220,6 +225,7 @@ class FakeMessage:
         self.embeds = list(embeds or [])
         self.reactions: list[str] = []   # Emojis, die der Bot unter die Nachricht gesetzt hat
         self.view = None
+        self.components: list = []       # Bedienelemente, wie Discord sie zurückliefert (Zeilen mit children)
 
     @property
     def jump_url(self):
@@ -264,7 +270,9 @@ class FakeTextChannel(discord.TextChannel):
     """Erbt von discord.TextChannel, weil der Code isinstance(channel, discord.TextChannel) prüft.
 
     bot_denied: Rechte, die der Bot in diesem Kanal NICHT hat (z. B. {"send_messages"}), unabhängig von
-    seinen Server-Rechten — statt echter Overwrites, die hier nicht ausgewertet werden."""
+    seinen Server-Rechten — statt echter Overwrites, die hier nicht ausgewertet werden.
+    member_denied: dasselbe für Mitglieder ({member_id: {"view_channel"}}); wie bei Discord gilt es nicht für
+    Administratoren und den Owner."""
 
     def __init__(self, guild, name: str, *, overwrites=None, position: int = 0, id: int | None = None,
                  bot_denied: set[str] | None = None):
@@ -277,6 +285,8 @@ class FakeTextChannel(discord.TextChannel):
         self._fake_overwrites = dict(overwrites or {})
         self.messages: dict[int, FakeMessage] = {}
         self.bot_denied = set(bot_denied or ())
+        self.member_denied: dict[int, set[str]] = {}
+        self.edit_attempts = 0   # Bearbeitungen über get_partial_message, auch abgelehnte
 
     @property
     def overwrites(self):
@@ -295,6 +305,9 @@ class FakeTextChannel(discord.TextChannel):
         if member is self.guild.me and self.bot_denied:
             perms = discord.Permissions(perms.value)
             perms.update(**{name: False for name in self.bot_denied})
+        if (denied := self.member_denied.get(member.id)) and not perms.administrator:
+            perms = discord.Permissions(perms.value)
+            perms.update(**{name: False for name in denied})
         return perms
 
     async def send(self, content=None, *, embed=None, embeds=None, **kwargs):
@@ -313,6 +326,25 @@ class FakeTextChannel(discord.TextChannel):
             return self.messages[message_id]
         except KeyError:
             raise not_found(10008) from None
+
+    def get_partial_message(self, message_id: int):
+        """Wie discord.py: Nachricht nur per ID bearbeiten, ohne sie vorher zu holen. Ohne Zugriff auf den Kanal
+        antwortet Discord mit 403 (edit_attempts zählt die Versuche)."""
+        channel = self
+
+        class PartialMessage:
+            id = message_id
+
+            async def edit(self, **kwargs):
+                channel.edit_attempts += 1
+                if not channel.permissions_for(channel.guild.me).view_channel:
+                    raise forbidden(50001)
+                message = channel.messages.get(message_id)
+                if message is None:
+                    raise not_found(10008)
+                return await message.edit(**kwargs)
+
+        return PartialMessage()
 
     def history(self, *, limit=100, oldest_first=False, **kwargs):
         ordered = sorted(self.messages.values(), key=lambda m: m.id, reverse=not oldest_first)[:limit]
@@ -358,6 +390,7 @@ class FakeVoiceChannel(discord.VoiceChannel):
         self.category_id = category_id
         self.messages: dict[int, FakeMessage] = {}
         self.bot_denied: set[str] = set()
+        self.member_denied: dict[int, set[str]] = {}
         self._members: list = []
 
     @property
@@ -404,6 +437,8 @@ class FakeGuild(discord.Guild):
         self.invite_list: list = []   # Einladungen (siehe add_invite)
         self.automod_rules: list = []
         self.automod_fetches = 0
+        self.banned: dict[int, str | None] = {}   # gebannte User-ID → Grund (siehe bans/unban)
+        self.ban_list_fetches = 0
         self.emoji_ids: set[int] = set()   # eigene Server-Emojis (für add_reaction)
 
         self._default_role = FakeRole(self, "@everyone", 0, discord.Permissions.none(), id=self.id)
@@ -497,6 +532,9 @@ class FakeGuild(discord.Guild):
     def get_channel(self, channel_id: int):
         return self.channels_by_id.get(channel_id)
 
+    def get_channel_or_thread(self, channel_id: int):
+        return self.get_channel(channel_id)   # Threads gibt es in den Fakes nicht
+
     def get_role(self, role_id: int):
         return next((r for r in self.role_list if r.id == role_id), None)
 
@@ -566,6 +604,14 @@ class FakeGuild(discord.Guild):
         self.automod_rules.append(rule)
         self.calls.append(("guild.create_automod_rule", rule.id, name))
         return rule
+
+    async def create_category(self, name: str, *, overwrites=None, reason=None, **kwargs):
+        """Discord-Kategorie; ein Textkanal-Fake reicht, gebraucht werden nur ID, Name, Bearbeiten und Löschen."""
+        if not self.me.guild_permissions.manage_channels:
+            raise forbidden()
+        category = self.add_text_channel(name, overwrites=overwrites, position=len(self.channels_by_id))
+        self.calls.append(("guild.create_category", category.id, name))
+        return category
 
     async def create_text_channel(self, name: str, *, overwrites=None, reason=None, **kwargs):
         if not self.me.guild_permissions.manage_channels:
@@ -655,7 +701,24 @@ class FakeGuild(discord.Guild):
         if not self.me.guild_permissions.ban_members or not self._can_moderate(user.id):
             raise forbidden(50013)
         self.members_by_id.pop(user.id, None)
+        self.banned[user.id] = reason
         self.calls.append(("guild.ban", user.id, reason))
+
+    async def bans(self, *, limit=1000, **kwargs):
+        """Wie discord.Guild.bans: ohne „Mitglieder bannen“ antwortet Discord mit 403."""
+        self.ban_list_fetches += 1
+        if not self.me.guild_permissions.ban_members:
+            raise forbidden(50013)
+        for user_id, reason in list(self.banned.items())[:limit]:
+            user = types.SimpleNamespace(id=user_id, name=f"user{user_id}", display_avatar=None)
+            yield discord.guild.BanEntry(reason=reason, user=user)
+
+    async def unban(self, user, *, reason=None):
+        if not self.me.guild_permissions.ban_members:
+            raise forbidden(50013)
+        if self.banned.pop(user.id, ...) is ...:
+            raise not_found(10026)
+        self.calls.append(("guild.unban", user.id, reason))
 
     async def query_members(self, query=None, *, limit=5, user_ids=None, presences=False, cache=True):
         """Wie discord.Guild.query_members mit user_ids: liefert die IDs, die Mitglied sind (höchstens 100 je Anfrage).
